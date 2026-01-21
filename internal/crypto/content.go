@@ -230,6 +230,7 @@ type encryptingReader struct {
 	source     io.Reader
 	encryptor  *contentEncryptor
 	buffer     *bytes.Buffer
+	chunkBuf   []byte // reusable buffer for reading source chunks
 	headerDone bool
 	done       bool
 	err        error
@@ -250,12 +251,14 @@ func (r *encryptingReader) Read(p []byte) (int, error) {
 
 	// Fill buffer if needed
 	for r.buffer.Len() < len(p) && !r.done {
-		// Read a chunk from source
-		chunk := make([]byte, types.ChunkSize)
-		n, err := io.ReadFull(r.source, chunk)
+		// Lazy init reusable chunk buffer
+		if r.chunkBuf == nil {
+			r.chunkBuf = make([]byte, types.ChunkSize)
+		}
+		n, err := io.ReadFull(r.source, r.chunkBuf)
 
 		if n > 0 {
-			encrypted, encErr := r.encryptor.encryptChunk(chunk[:n])
+			encrypted, encErr := r.encryptor.encryptChunk(r.chunkBuf[:n])
 			if encErr != nil {
 				r.err = encErr
 				return 0, encErr
@@ -293,6 +296,7 @@ type decryptingReader struct {
 	source     io.Reader
 	encryptor  *contentEncryptor
 	buffer     *bytes.Buffer
+	chunkBuf   []byte // reusable buffer for reading encrypted chunks
 	chunkSize  uint32
 	headerDone bool
 	done       bool
@@ -319,12 +323,14 @@ func (r *decryptingReader) Read(p []byte) (int, error) {
 	encChunkSize := int(r.chunkSize) + types.ChunkOverhead
 
 	for r.buffer.Len() < len(p) && !r.done {
-		// Read an encrypted chunk
-		chunk := make([]byte, encChunkSize)
-		n, err := io.ReadFull(r.source, chunk)
+		// Lazy init reusable chunk buffer
+		if r.chunkBuf == nil || len(r.chunkBuf) < encChunkSize {
+			r.chunkBuf = make([]byte, encChunkSize)
+		}
+		n, err := io.ReadFull(r.source, r.chunkBuf[:encChunkSize])
 
 		if n > 0 {
-			decrypted, decErr := r.encryptor.decryptChunk(chunk[:n])
+			decrypted, decErr := r.encryptor.decryptChunk(r.chunkBuf[:n])
 			if decErr != nil {
 				r.err = decErr
 				return 0, decErr
@@ -354,8 +360,9 @@ type rangeDecryptingReader struct {
 	source      io.Reader
 	encryptor   *contentEncryptor
 	buffer      *bytes.Buffer
-	startOffset int   // bytes to skip in first chunk
-	remaining   int64 // bytes left to return (-1 = unlimited)
+	chunkBuf    []byte // reusable buffer for reading encrypted chunks
+	startOffset int    // bytes to skip in first chunk
+	remaining   int64  // bytes left to return (-1 = unlimited)
 	firstChunk  bool
 	done        bool
 	err         error
@@ -374,12 +381,14 @@ func (r *rangeDecryptingReader) Read(p []byte) (int, error) {
 
 	// Fill buffer if needed
 	for r.buffer.Len() < len(p) && !r.done {
-		// Read one encrypted chunk
-		chunk := make([]byte, encChunkSize)
-		n, err := io.ReadFull(r.source, chunk)
+		// Lazy init reusable chunk buffer
+		if r.chunkBuf == nil {
+			r.chunkBuf = make([]byte, encChunkSize)
+		}
+		n, err := io.ReadFull(r.source, r.chunkBuf)
 
 		if n > 0 {
-			decrypted, decErr := r.encryptor.decryptChunk(chunk[:n])
+			decrypted, decErr := r.encryptor.decryptChunk(r.chunkBuf[:n])
 			if decErr != nil {
 				r.err = decErr
 				return 0, decErr
