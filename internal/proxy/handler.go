@@ -54,18 +54,17 @@ func (h *Handler) Router() http.Handler {
 
 	// S3 API endpoints
 	r.Route("/{bucket}", func(r chi.Router) {
-		// Bucket operations
+		// Bucket operations (exact path match)
 		r.Head("/", h.handleHeadBucket)
 		r.Get("/", h.handleListObjects)
 
-		// Object operations with key
-		r.Route("/{key:.*}", func(r chi.Router) {
-			r.Put("/", h.handlePutOrMultipart)
-			r.Get("/", h.handleGetObject)
-			r.Delete("/", h.handleDeleteOrAbortMultipart)
-			r.Head("/", h.handleHeadObject)
-			r.Post("/", h.handlePostObject)
-		})
+		// Object operations - use /* wildcard to capture all remaining path segments
+		// This correctly handles paths like /bucket/folder/subfolder/file.txt
+		r.Put("/*", h.handlePutOrMultipart)
+		r.Get("/*", h.handleGetObject)
+		r.Delete("/*", h.handleDeleteOrAbortMultipart)
+		r.Head("/*", h.handleHeadObject)
+		r.Post("/*", h.handlePostObject)
 	})
 
 	return r
@@ -157,7 +156,7 @@ func (h *Handler) handlePutOrMultipart(w http.ResponseWriter, r *http.Request) {
 // handlePutObject handles PUT /{bucket}/{key}
 func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 	contentType := r.Header.Get("Content-Type")
 
 	if key == "" {
@@ -191,7 +190,7 @@ func (h *Handler) handleGetObject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 	h.doGetObject(w, r, bucket, key)
 }
 
@@ -279,7 +278,7 @@ func (h *Handler) handleDeleteOrAbortMultipart(w http.ResponseWriter, r *http.Re
 // handleDeleteObject handles DELETE /{bucket}/{key}
 func (h *Handler) handleDeleteObject(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 
 	if key == "" {
 		h.writeError(w, types.ErrInvalidRequest)
@@ -297,7 +296,7 @@ func (h *Handler) handleDeleteObject(w http.ResponseWriter, r *http.Request) {
 // handleHeadObject handles HEAD /{bucket}/{key}
 func (h *Handler) handleHeadObject(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 
 	if key == "" {
 		h.writeError(w, types.ErrInvalidRequest)
@@ -346,7 +345,7 @@ func (h *Handler) handlePostObject(w http.ResponseWriter, r *http.Request) {
 // handleCreateMultipart handles POST /{bucket}/{key}?uploads
 func (h *Handler) handleCreateMultipart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 	contentType := r.Header.Get("Content-Type")
 
 	if key == "" {
@@ -380,7 +379,7 @@ func (h *Handler) handleCreateMultipart(w http.ResponseWriter, r *http.Request) 
 // handleUploadPart handles PUT /{bucket}/{key}?uploadId=X&partNumber=N
 func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 	query := r.URL.Query()
 
 	if key == "" {
@@ -410,7 +409,7 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 // handleCompleteMultipart handles POST /{bucket}/{key}?uploadId=X
 func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 	uploadID := r.URL.Query().Get("uploadId")
 
 	if key == "" {
@@ -466,7 +465,7 @@ func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request
 // handleAbortMultipart handles DELETE /{bucket}/{key}?uploadId=X
 func (h *Handler) handleAbortMultipart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := normalizeKey(chi.URLParam(r, "key"))
+	key := normalizeKey(chi.URLParam(r, "*"))
 	uploadID := r.URL.Query().Get("uploadId")
 
 	if key == "" {
