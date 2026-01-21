@@ -1,6 +1,10 @@
 # Build stage
 FROM golang:1.21-alpine AS builder
 
+# Build arguments for version info
+ARG COMMIT=dev
+ARG BUILD_TIME=unknown
+
 RUN apk add --no-cache ca-certificates
 
 WORKDIR /build
@@ -12,8 +16,10 @@ RUN go mod download
 # Copy source code
 COPY . .
 
-# Build static binary
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o s3proxy ./cmd/s3proxy
+# Build static binary with version info
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -ldflags="-s -w -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}" \
+    -o s3proxy ./cmd/s3proxy
 
 # Runtime stage
 FROM scratch

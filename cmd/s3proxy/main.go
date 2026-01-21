@@ -39,7 +39,7 @@ func main() {
 		log.Fatalf("Failed to load config: %v", err)
 	}
 
-	log.Printf("Starting S3 Crypto Proxy (commit=%s)", commit)
+	log.Printf("Starting S3 Lockbox (commit=%s)", commit)
 	log.Printf("Listen: %s", cfg.Listen)
 	log.Printf("Backend: %s", cfg.Backend.Endpoint)
 

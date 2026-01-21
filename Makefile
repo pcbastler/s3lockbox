@@ -91,7 +91,10 @@ dev:
 
 # Build Docker container
 container:
-	docker build -t $(IMAGE_NAME):$(IMAGE_TAG) .
+	docker build \
+		--build-arg COMMIT=$(COMMIT) \
+		--build-arg BUILD_TIME=$(BUILD_TIME) \
+		-t $(IMAGE_NAME):$(IMAGE_TAG) .
 
 # Help
 help:
