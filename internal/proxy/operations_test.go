@@ -212,6 +212,70 @@ func TestGetObjectRangeLargeRange(t *testing.T) {
 	}
 }
 
+func TestPutThenGetRangeFullFile(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Test with URL-encoded paths like the user's scenario
+	tests := []struct {
+		name string
+		path string
+		size int
+	}{
+		{"small file", "/urn%3Aoid%3A244", 4810},
+		{"medium file", "/urn%3Aoid%3A243", 809640},
+		{"large file", "/urn%3Aoid%3A234", 3894016},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Create test content
+			content := make([]byte, tt.size)
+			for i := range content {
+				content[i] = byte(i % 256)
+			}
+
+			// PUT
+			err := ops.PutObject(ctx, "testbucket", tt.path, bytes.NewReader(content), int64(len(content)), "application/octet-stream")
+			if err != nil {
+				t.Fatalf("PutObject failed: %v", err)
+			}
+
+			// GET-RANGE full file (like the client does)
+			start := int64(0)
+			end := int64(len(content) - 1)
+			reader, length, err := ops.GetObjectRange(ctx, "testbucket", tt.path, start, end)
+			if err != nil {
+				t.Fatalf("GetObjectRange failed: %v", err)
+			}
+
+			got, err := io.ReadAll(reader)
+			reader.Close()
+			if err != nil {
+				t.Fatalf("ReadAll failed: %v", err)
+			}
+
+			if length != int64(len(content)) {
+				t.Errorf("length mismatch: got %d, want %d", length, len(content))
+			}
+
+			if len(got) != len(content) {
+				t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), len(content))
+			}
+
+			if !bytes.Equal(got, content) {
+				// Find first mismatch
+				for i := 0; i < len(content) && i < len(got); i++ {
+					if got[i] != content[i] {
+						t.Errorf("data mismatch at byte %d: got 0x%02x, want 0x%02x", i, got[i], content[i])
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestDeleteObject(t *testing.T) {
 	ops, mockBackend := newTestOperations(t)
 	ctx := context.Background()

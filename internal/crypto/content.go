@@ -373,7 +373,9 @@ func (r *rangeDecryptingReader) Read(p []byte) (int, error) {
 		return 0, r.err
 	}
 
-	if r.done || r.remaining == 0 {
+	// Only return EOF if we've consumed all remaining bytes
+	// Don't return EOF just because source is done - buffer may still have data
+	if r.remaining == 0 {
 		return 0, io.EOF
 	}
 
