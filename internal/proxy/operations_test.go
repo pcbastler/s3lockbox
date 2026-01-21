@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -265,6 +266,216 @@ func TestPutThenGetRangeFullFile(t *testing.T) {
 
 			if !bytes.Equal(got, content) {
 				// Find first mismatch
+				for i := 0; i < len(content) && i < len(got); i++ {
+					if got[i] != content[i] {
+						t.Errorf("data mismatch at byte %d: got 0x%02x, want 0x%02x", i, got[i], content[i])
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPutThenGetRangeMultiChunk(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Test with files spanning multiple chunks (64KB each)
+	// These are more realistic sizes like the user's 10-100MB files
+	tests := []struct {
+		name       string
+		numChunks  int
+		extraBytes int
+	}{
+		{"exactly 1 chunk", 1, 0},
+		{"1 chunk + 1 byte", 1, 1},
+		{"1 chunk + 100 bytes", 1, 100},
+		{"2 chunks exact", 2, 0},
+		{"2 chunks + partial", 2, 1000},
+		{"5 chunks", 5, 0},
+		{"10 chunks + partial", 10, 12345},
+		{"20 chunks (1.3MB)", 20, 0},
+		{"50 chunks (3.2MB)", 50, 5000},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			size := tt.numChunks*types.ChunkSize + tt.extraBytes
+			content := make([]byte, size)
+			// Fill with predictable pattern
+			for i := range content {
+				content[i] = byte((i * 7) % 256)
+			}
+
+			path := fmt.Sprintf("/test-%d-%d.bin", tt.numChunks, tt.extraBytes)
+
+			// PUT
+			err := ops.PutObject(ctx, "testbucket", path, bytes.NewReader(content), int64(len(content)), "application/octet-stream")
+			if err != nil {
+				t.Fatalf("PutObject failed: %v", err)
+			}
+
+			// GET-RANGE full file
+			reader, length, err := ops.GetObjectRange(ctx, "testbucket", path, 0, int64(len(content)-1))
+			if err != nil {
+				t.Fatalf("GetObjectRange failed: %v", err)
+			}
+
+			got, err := io.ReadAll(reader)
+			reader.Close()
+			if err != nil {
+				t.Fatalf("ReadAll failed: %v", err)
+			}
+
+			if length != int64(len(content)) {
+				t.Errorf("length mismatch: got %d, want %d", length, len(content))
+			}
+
+			if len(got) != len(content) {
+				t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), len(content))
+			}
+
+			if !bytes.Equal(got, content) {
+				// Find first mismatch
+				for i := 0; i < len(content) && i < len(got); i++ {
+					if got[i] != content[i] {
+						t.Errorf("data mismatch at byte %d (chunk %d, offset %d): got 0x%02x, want 0x%02x",
+							i, i/types.ChunkSize, i%types.ChunkSize, got[i], content[i])
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPutThenGetRangePartialRequests(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create a 5-chunk file
+	size := types.ChunkSize*5 + 1234
+	content := make([]byte, size)
+	for i := range content {
+		content[i] = byte((i * 13) % 256)
+	}
+
+	err := ops.PutObject(ctx, "testbucket", "/partial-test.bin", bytes.NewReader(content), int64(len(content)), "")
+	if err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+
+	// Test various partial range requests
+	tests := []struct {
+		name  string
+		start int64
+		end   int64
+	}{
+		{"first 100 bytes", 0, 99},
+		{"last 100 bytes", int64(size - 100), int64(size - 1)},
+		{"middle of first chunk", 1000, 2000},
+		{"end of first chunk", int64(types.ChunkSize - 100), int64(types.ChunkSize - 1)},
+		{"start of second chunk", int64(types.ChunkSize), int64(types.ChunkSize + 100)},
+		{"cross first chunk boundary", int64(types.ChunkSize - 50), int64(types.ChunkSize + 50)},
+		{"entire second chunk", int64(types.ChunkSize), int64(types.ChunkSize*2 - 1)},
+		{"chunks 2-4", int64(types.ChunkSize * 2), int64(types.ChunkSize*4 - 1)},
+		{"last chunk partial", int64(types.ChunkSize * 5), int64(size - 1)},
+		{"cross multiple chunk boundaries", int64(types.ChunkSize/2), int64(types.ChunkSize*3 + types.ChunkSize/2)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader, length, err := ops.GetObjectRange(ctx, "testbucket", "/partial-test.bin", tt.start, tt.end)
+			if err != nil {
+				t.Fatalf("GetObjectRange failed: %v", err)
+			}
+
+			got, err := io.ReadAll(reader)
+			reader.Close()
+			if err != nil {
+				t.Fatalf("ReadAll failed: %v", err)
+			}
+
+			expectedLen := tt.end - tt.start + 1
+			if length != expectedLen {
+				t.Errorf("length mismatch: got %d, want %d", length, expectedLen)
+			}
+
+			if int64(len(got)) != expectedLen {
+				t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), expectedLen)
+			}
+
+			expected := content[tt.start : tt.end+1]
+			if !bytes.Equal(got, expected) {
+				for i := 0; i < len(expected) && i < len(got); i++ {
+					if got[i] != expected[i] {
+						absolutePos := tt.start + int64(i)
+						t.Errorf("data mismatch at relative pos %d (absolute %d, chunk %d): got 0x%02x, want 0x%02x",
+							i, absolutePos, absolutePos/int64(types.ChunkSize), got[i], expected[i])
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestPutThenGetObject(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Test regular GetObject (not range) with various sizes
+	tests := []struct {
+		name       string
+		numChunks  int
+		extraBytes int
+	}{
+		{"tiny file", 0, 100},
+		{"small file", 0, 4810},
+		{"exactly 1 chunk", 1, 0},
+		{"2 chunks", 2, 0},
+		{"5 chunks + partial", 5, 5000},
+		{"20 chunks", 20, 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			size := tt.numChunks*types.ChunkSize + tt.extraBytes
+			content := make([]byte, size)
+			for i := range content {
+				content[i] = byte((i * 17) % 256)
+			}
+
+			path := fmt.Sprintf("/getobj-%d-%d.bin", tt.numChunks, tt.extraBytes)
+
+			// PUT
+			err := ops.PutObject(ctx, "testbucket", path, bytes.NewReader(content), int64(len(content)), "application/octet-stream")
+			if err != nil {
+				t.Fatalf("PutObject failed: %v", err)
+			}
+
+			// GET (not range)
+			reader, meta, err := ops.GetObject(ctx, "testbucket", path)
+			if err != nil {
+				t.Fatalf("GetObject failed: %v", err)
+			}
+
+			got, err := io.ReadAll(reader)
+			reader.Close()
+			if err != nil {
+				t.Fatalf("ReadAll failed: %v", err)
+			}
+
+			if meta.Size != int64(len(content)) {
+				t.Errorf("meta.Size mismatch: got %d, want %d", meta.Size, len(content))
+			}
+
+			if len(got) != len(content) {
+				t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), len(content))
+			}
+
+			if !bytes.Equal(got, content) {
 				for i := 0; i < len(content) && i < len(got); i++ {
 					if got[i] != content[i] {
 						t.Errorf("data mismatch at byte %d: got 0x%02x, want 0x%02x", i, got[i], content[i])
