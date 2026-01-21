@@ -1,0 +1,575 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"io"
+	"strings"
+	"testing"
+
+	"s3lockbox/internal/backend"
+	"s3lockbox/internal/crypto"
+	"s3lockbox/internal/types"
+)
+
+func newTestOperations(t *testing.T) (*Operations, *backend.MockS3Backend) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	pathCrypto, err := crypto.NewPathEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create path encryptor: %v", err)
+	}
+
+	contentCrypto, err := crypto.NewContentEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create content encryptor: %v", err)
+	}
+
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket("testbucket")
+
+	ops := NewOperations(mockBackend, pathCrypto, contentCrypto)
+	return ops, mockBackend
+}
+
+func TestPutAndGetObject(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		name    string
+		key     string
+		content []byte
+	}{
+		{"empty file", "/empty.txt", []byte{}},
+		{"small file", "/small.txt", []byte("Hello, World!")},
+		{"medium file", "/medium.txt", bytes.Repeat([]byte("A"), 1000)},
+		{"one chunk", "/onechunk.txt", bytes.Repeat([]byte("B"), types.ChunkSize)},
+		{"multi chunk", "/multichunk.txt", bytes.Repeat([]byte("C"), types.ChunkSize*3+500)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Put object
+			err := ops.PutObject(ctx, "testbucket", tt.key, bytes.NewReader(tt.content), int64(len(tt.content)), "text/plain")
+			if err != nil {
+				t.Fatalf("PutObject failed: %v", err)
+			}
+
+			// Get object
+			reader, meta, err := ops.GetObject(ctx, "testbucket", tt.key)
+			if err != nil {
+				t.Fatalf("GetObject failed: %v", err)
+			}
+			defer reader.Close()
+
+			// Verify content
+			retrieved, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("ReadAll failed: %v", err)
+			}
+
+			if !bytes.Equal(retrieved, tt.content) {
+				t.Errorf("content mismatch: got %d bytes, want %d bytes", len(retrieved), len(tt.content))
+			}
+
+			// Verify metadata
+			if meta.Size != int64(len(tt.content)) {
+				t.Errorf("size mismatch: got %d, want %d", meta.Size, len(tt.content))
+			}
+		})
+	}
+}
+
+func TestPutObjectStreaming(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Test with unknown size (-1)
+	content := bytes.Repeat([]byte("X"), types.ChunkSize+100)
+	err := ops.PutObject(ctx, "testbucket", "/streaming.txt", bytes.NewReader(content), -1, "")
+	if err != nil {
+		t.Fatalf("PutObject with unknown size failed: %v", err)
+	}
+
+	// Verify retrieval
+	reader, _, err := ops.GetObject(ctx, "testbucket", "/streaming.txt")
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, _ := io.ReadAll(reader)
+	if !bytes.Equal(retrieved, content) {
+		t.Error("content mismatch for streaming upload")
+	}
+}
+
+func TestGetObjectRange(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create a file with known content
+	content := make([]byte, types.ChunkSize*3)
+	for i := range content {
+		content[i] = byte(i % 256)
+	}
+
+	err := ops.PutObject(ctx, "testbucket", "/rangefile.bin", bytes.NewReader(content), int64(len(content)), "application/octet-stream")
+	if err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+
+	tests := []struct {
+		name  string
+		start int64
+		end   int64
+	}{
+		{"first 100 bytes", 0, 99},
+		{"middle of first chunk", 1000, 2000},
+		{"end of first chunk", types.ChunkSize - 100, types.ChunkSize - 1},
+		{"cross chunk boundary", types.ChunkSize - 50, types.ChunkSize + 50},
+		{"second chunk only", types.ChunkSize + 1000, types.ChunkSize + 2000},
+		{"last 100 bytes", int64(len(content)) - 100, int64(len(content)) - 1},
+		{"single byte", 5000, 5000},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader, length, err := ops.GetObjectRange(ctx, "testbucket", "/rangefile.bin", tt.start, tt.end)
+			if err != nil {
+				t.Fatalf("GetObjectRange failed: %v", err)
+			}
+			defer reader.Close()
+
+			retrieved, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("ReadAll failed: %v", err)
+			}
+
+			expectedLen := tt.end - tt.start + 1
+			if length != expectedLen {
+				t.Errorf("length mismatch: got %d, want %d", length, expectedLen)
+			}
+
+			if int64(len(retrieved)) != expectedLen {
+				t.Errorf("retrieved length mismatch: got %d, want %d", len(retrieved), expectedLen)
+			}
+
+			// Verify content matches original
+			expected := content[tt.start : tt.end+1]
+			if !bytes.Equal(retrieved, expected) {
+				t.Errorf("content mismatch at range %d-%d", tt.start, tt.end)
+			}
+		})
+	}
+}
+
+func TestGetObjectRangeLargeRange(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create a larger file (5 chunks)
+	content := make([]byte, types.ChunkSize*5)
+	rand.Read(content)
+
+	err := ops.PutObject(ctx, "testbucket", "/largefile.bin", bytes.NewReader(content), int64(len(content)), "")
+	if err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+
+	// Request a large range spanning multiple chunks
+	start := int64(types.ChunkSize / 2)
+	end := int64(types.ChunkSize*4 + types.ChunkSize/2)
+
+	reader, length, err := ops.GetObjectRange(ctx, "testbucket", "/largefile.bin", start, end)
+	if err != nil {
+		t.Fatalf("GetObjectRange failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	if int64(len(retrieved)) != length {
+		t.Errorf("length mismatch: got %d, want %d", len(retrieved), length)
+	}
+
+	expected := content[start : end+1]
+	if !bytes.Equal(retrieved, expected) {
+		t.Error("content mismatch for large range")
+	}
+}
+
+func TestDeleteObject(t *testing.T) {
+	ops, mockBackend := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create an object
+	content := []byte("to be deleted")
+	err := ops.PutObject(ctx, "testbucket", "/deleteme.txt", bytes.NewReader(content), int64(len(content)), "")
+	if err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+
+	// Verify it exists
+	_, _, err = ops.GetObject(ctx, "testbucket", "/deleteme.txt")
+	if err != nil {
+		t.Fatalf("GetObject failed before delete: %v", err)
+	}
+
+	// Delete it
+	err = ops.DeleteObject(ctx, "testbucket", "/deleteme.txt")
+	if err != nil {
+		t.Fatalf("DeleteObject failed: %v", err)
+	}
+
+	// Verify it's gone (check mock backend directly since encrypted key is used)
+	// The object should not be retrievable
+	_, _, err = ops.GetObject(ctx, "testbucket", "/deleteme.txt")
+	if err == nil {
+		t.Error("GetObject should fail after delete")
+	}
+
+	// Verify bucket still exists
+	err = mockBackend.HeadBucket(ctx, "testbucket")
+	if err != nil {
+		t.Error("Bucket should still exist")
+	}
+}
+
+func TestHeadObject(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	content := bytes.Repeat([]byte("H"), types.ChunkSize+500)
+	err := ops.PutObject(ctx, "testbucket", "/headtest.txt", bytes.NewReader(content), int64(len(content)), "text/plain")
+	if err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+
+	meta, err := ops.HeadObject(ctx, "testbucket", "/headtest.txt")
+	if err != nil {
+		t.Fatalf("HeadObject failed: %v", err)
+	}
+
+	// Size should be plaintext size, not encrypted size
+	if meta.Size != int64(len(content)) {
+		t.Errorf("size mismatch: got %d, want %d", meta.Size, len(content))
+	}
+}
+
+func TestHeadBucket(t *testing.T) {
+	ops, mockBackend := newTestOperations(t)
+	ctx := context.Background()
+
+	// Test existing bucket
+	err := ops.HeadBucket(ctx, "testbucket")
+	if err != nil {
+		t.Errorf("HeadBucket should succeed for existing bucket: %v", err)
+	}
+
+	// Test non-existing bucket
+	err = ops.HeadBucket(ctx, "nonexistent")
+	if err == nil {
+		t.Error("HeadBucket should fail for non-existing bucket")
+	}
+
+	// Create another bucket and test
+	mockBackend.CreateBucket("anotherbucket")
+	err = ops.HeadBucket(ctx, "anotherbucket")
+	if err != nil {
+		t.Errorf("HeadBucket should succeed for anotherbucket: %v", err)
+	}
+}
+
+func TestListObjects(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create several objects with different paths
+	files := map[string][]byte{
+		"/documents/file1.txt":     []byte("doc1"),
+		"/documents/file2.txt":     []byte("doc2"),
+		"/documents/sub/file3.txt": []byte("doc3"),
+		"/images/photo.jpg":        bytes.Repeat([]byte{0xFF}, 1000),
+		"/readme.txt":              []byte("readme"),
+	}
+
+	for key, content := range files {
+		err := ops.PutObject(ctx, "testbucket", key, bytes.NewReader(content), int64(len(content)), "")
+		if err != nil {
+			t.Fatalf("PutObject %s failed: %v", key, err)
+		}
+	}
+
+	// List all objects
+	result, err := ops.ListObjects(ctx, "testbucket", "", "", 100, "")
+	if err != nil {
+		t.Fatalf("ListObjects failed: %v", err)
+	}
+
+	if len(result.Objects) != len(files) {
+		t.Errorf("expected %d objects, got %d", len(files), len(result.Objects))
+	}
+
+	// Check that sizes are correct (plaintext, not encrypted)
+	for _, obj := range result.Objects {
+		expectedSize := int64(len(files[obj.Key]))
+		if obj.Size != expectedSize {
+			t.Errorf("object %s: size %d, want %d", obj.Key, obj.Size, expectedSize)
+		}
+	}
+}
+
+func TestListObjectsWithPrefix(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create objects
+	files := []string{
+		"/backup/2024/jan/file1.txt",
+		"/backup/2024/jan/file2.txt",
+		"/backup/2024/feb/file3.txt",
+		"/backup/2023/dec/file4.txt",
+		"/other/file5.txt",
+	}
+
+	for _, key := range files {
+		err := ops.PutObject(ctx, "testbucket", key, strings.NewReader("content"), 7, "")
+		if err != nil {
+			t.Fatalf("PutObject %s failed: %v", key, err)
+		}
+	}
+
+	// List with prefix
+	result, err := ops.ListObjects(ctx, "testbucket", "/backup/2024/", "", 100, "")
+	if err != nil {
+		t.Fatalf("ListObjects failed: %v", err)
+	}
+
+	// Should find files in backup/2024/
+	expectedCount := 3 // jan/file1, jan/file2, feb/file3
+	if len(result.Objects) != expectedCount {
+		t.Errorf("expected %d objects with prefix, got %d", expectedCount, len(result.Objects))
+		for _, obj := range result.Objects {
+			t.Logf("  found: %s", obj.Key)
+		}
+	}
+}
+
+func TestMultipartUpload(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create multipart upload
+	uploadID, err := ops.CreateMultipartUpload(ctx, "testbucket", "/multipart.bin", "application/octet-stream")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	if uploadID == "" {
+		t.Fatal("uploadID should not be empty")
+	}
+
+	// Upload parts
+	part1 := bytes.Repeat([]byte("1"), types.ChunkSize)
+	part2 := bytes.Repeat([]byte("2"), types.ChunkSize)
+	part3 := bytes.Repeat([]byte("3"), 500)
+
+	etag1, err := ops.UploadPart(ctx, "testbucket", "/multipart.bin", uploadID, 1, bytes.NewReader(part1), int64(len(part1)))
+	if err != nil {
+		t.Fatalf("UploadPart 1 failed: %v", err)
+	}
+
+	etag2, err := ops.UploadPart(ctx, "testbucket", "/multipart.bin", uploadID, 2, bytes.NewReader(part2), int64(len(part2)))
+	if err != nil {
+		t.Fatalf("UploadPart 2 failed: %v", err)
+	}
+
+	etag3, err := ops.UploadPart(ctx, "testbucket", "/multipart.bin", uploadID, 3, bytes.NewReader(part3), int64(len(part3)))
+	if err != nil {
+		t.Fatalf("UploadPart 3 failed: %v", err)
+	}
+
+	// Complete upload
+	parts := []types.CompletedPart{
+		{PartNumber: 1, ETag: etag1},
+		{PartNumber: 2, ETag: etag2},
+		{PartNumber: 3, ETag: etag3},
+	}
+
+	err = ops.CompleteMultipartUpload(ctx, "testbucket", "/multipart.bin", uploadID, parts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Note: The mock backend assembles parts differently than a real multipart upload
+	// In reality, each part would be a separate encrypted blob
+	// For this test, we just verify the API works
+}
+
+func TestAbortMultipartUpload(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create multipart upload
+	uploadID, err := ops.CreateMultipartUpload(ctx, "testbucket", "/aborted.bin", "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload one part
+	part := bytes.Repeat([]byte("A"), 1000)
+	_, err = ops.UploadPart(ctx, "testbucket", "/aborted.bin", uploadID, 1, bytes.NewReader(part), int64(len(part)))
+	if err != nil {
+		t.Fatalf("UploadPart failed: %v", err)
+	}
+
+	// Abort
+	err = ops.AbortMultipartUpload(ctx, "testbucket", "/aborted.bin", uploadID)
+	if err != nil {
+		t.Fatalf("AbortMultipartUpload failed: %v", err)
+	}
+
+	// Object should not exist
+	_, _, err = ops.GetObject(ctx, "testbucket", "/aborted.bin")
+	if err == nil {
+		t.Error("Object should not exist after abort")
+	}
+}
+
+func TestPathEncryptionIsolation(t *testing.T) {
+	ops, mockBackend := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create two files with same name but different paths
+	content1 := []byte("content in dir1")
+	content2 := []byte("content in dir2")
+
+	err := ops.PutObject(ctx, "testbucket", "/dir1/same.txt", bytes.NewReader(content1), int64(len(content1)), "")
+	if err != nil {
+		t.Fatalf("PutObject 1 failed: %v", err)
+	}
+
+	err = ops.PutObject(ctx, "testbucket", "/dir2/same.txt", bytes.NewReader(content2), int64(len(content2)), "")
+	if err != nil {
+		t.Fatalf("PutObject 2 failed: %v", err)
+	}
+
+	// Verify they are stored with different encrypted keys
+	result, _ := mockBackend.ListObjects(ctx, "testbucket", "", "", 100, "")
+	if len(result.Objects) != 2 {
+		t.Fatalf("expected 2 objects in backend, got %d", len(result.Objects))
+	}
+
+	// The encrypted keys should be different
+	if result.Objects[0].Key == result.Objects[1].Key {
+		t.Error("encrypted keys should be different for different paths")
+	}
+
+	// Retrieve and verify content
+	reader1, _, _ := ops.GetObject(ctx, "testbucket", "/dir1/same.txt")
+	defer reader1.Close()
+	got1, _ := io.ReadAll(reader1)
+
+	reader2, _, _ := ops.GetObject(ctx, "testbucket", "/dir2/same.txt")
+	defer reader2.Close()
+	got2, _ := io.ReadAll(reader2)
+
+	if !bytes.Equal(got1, content1) {
+		t.Error("content1 mismatch")
+	}
+	if !bytes.Equal(got2, content2) {
+		t.Error("content2 mismatch")
+	}
+}
+
+func TestGetObjectNotFound(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	_, _, err := ops.GetObject(ctx, "testbucket", "/nonexistent.txt")
+	if err == nil {
+		t.Error("GetObject should fail for non-existent key")
+	}
+}
+
+func TestOperationsWithUnicode(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		key     string
+		content string
+	}{
+		{"/Bäckerei/Brötchen.txt", "German umlauts"},
+		{"/日本語/ファイル.txt", "Japanese"},
+		{"/emoji/📁/file.txt", "Emoji folder"},
+		{"/spaces/file name.txt", "Spaces in name"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			content := []byte(tt.content)
+			err := ops.PutObject(ctx, "testbucket", tt.key, bytes.NewReader(content), int64(len(content)), "")
+			if err != nil {
+				t.Fatalf("PutObject failed: %v", err)
+			}
+
+			reader, _, err := ops.GetObject(ctx, "testbucket", tt.key)
+			if err != nil {
+				t.Fatalf("GetObject failed: %v", err)
+			}
+			defer reader.Close()
+
+			got, _ := io.ReadAll(reader)
+			if !bytes.Equal(got, content) {
+				t.Errorf("content mismatch: got %q, want %q", got, content)
+			}
+		})
+	}
+}
+
+func BenchmarkPutObject(b *testing.B) {
+	key := make([]byte, 32)
+	pathCrypto, _ := crypto.NewPathEncryptor(key)
+	contentCrypto, _ := crypto.NewContentEncryptor(key)
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket("bench")
+	ops := NewOperations(mockBackend, pathCrypto, contentCrypto)
+	ctx := context.Background()
+
+	content := bytes.Repeat([]byte("X"), types.ChunkSize*2)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ops.PutObject(ctx, "bench", "/file.bin", bytes.NewReader(content), int64(len(content)), "")
+	}
+}
+
+func BenchmarkGetObject(b *testing.B) {
+	key := make([]byte, 32)
+	pathCrypto, _ := crypto.NewPathEncryptor(key)
+	contentCrypto, _ := crypto.NewContentEncryptor(key)
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket("bench")
+	ops := NewOperations(mockBackend, pathCrypto, contentCrypto)
+	ctx := context.Background()
+
+	content := bytes.Repeat([]byte("X"), types.ChunkSize*2)
+	ops.PutObject(ctx, "bench", "/file.bin", bytes.NewReader(content), int64(len(content)), "")
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		reader, _, _ := ops.GetObject(ctx, "bench", "/file.bin")
+		io.Copy(io.Discard, reader)
+		reader.Close()
+	}
+}

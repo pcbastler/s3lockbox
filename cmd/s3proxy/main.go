@@ -1,0 +1,117 @@
+// Package main provides the entry point for the S3 crypto proxy.
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"s3lockbox/internal/backend"
+	"s3lockbox/internal/config"
+	"s3lockbox/internal/crypto"
+	"s3lockbox/internal/proxy"
+)
+
+func main() {
+	configPath := flag.String("config", "config.yaml", "Path to configuration file")
+	flag.Parse()
+
+	// Load configuration
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		log.Fatalf("Failed to load config: %v", err)
+	}
+
+	log.Printf("Starting S3 Crypto Proxy")
+	log.Printf("Listen: %s", cfg.Listen)
+	log.Printf("Backend: %s", cfg.Backend.Endpoint)
+
+	ctx := context.Background()
+
+	// Create S3 backend
+	s3Backend, err := backend.NewS3Backend(ctx, &cfg.Backend)
+	if err != nil {
+		log.Fatalf("Failed to create S3 backend: %v", err)
+	}
+
+	// Create crypto components
+	pathCrypto, err := crypto.NewPathEncryptor(cfg.Encryption.Key)
+	if err != nil {
+		log.Fatalf("Failed to create path encryptor: %v", err)
+	}
+
+	contentCrypto, err := crypto.NewContentEncryptor(cfg.Encryption.Key)
+	if err != nil {
+		log.Fatalf("Failed to create content encryptor: %v", err)
+	}
+
+	// Create operations layer
+	ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto)
+
+	// Create presign service (optional)
+	var presign proxy.PresignService
+	if len(cfg.Presign.Secret) > 0 {
+		presign = proxy.NewPresignService(cfg.Presign.Secret, cfg.PublicURL, cfg.Presign.MaxExpiry)
+		log.Printf("Presigned URLs enabled (max expiry: %ds)", cfg.Presign.MaxExpiry)
+	} else {
+		// Create a no-op presign service
+		presign = &noopPresignService{}
+	}
+
+	// Create HTTP handler
+	handler := proxy.NewHandler(ops, presign)
+
+	// Create server
+	server := &http.Server{
+		Addr:         cfg.Listen,
+		Handler:      handler.Router(),
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+
+	// Start server in goroutine
+	go func() {
+		log.Printf("Server listening on %s", cfg.Listen)
+		if err := server.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatalf("Server error: %v", err)
+		}
+	}()
+
+	// Wait for shutdown signal
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	log.Println("Shutting down server...")
+
+	// Graceful shutdown with timeout
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Fatalf("Server shutdown error: %v", err)
+	}
+
+	log.Println("Server stopped")
+}
+
+// noopPresignService is a no-op implementation when presigning is disabled.
+type noopPresignService struct{}
+
+func (n *noopPresignService) Generate(bucket, key, method string, expiresIn int) (string, error) {
+	return "", nil
+}
+
+func (n *noopPresignService) Validate(r *http.Request) (bucket, key, method string, valid bool) {
+	return "", "", "", false
+}
+
+func (n *noopPresignService) IsPresigned(r *http.Request) bool {
+	return false
+}

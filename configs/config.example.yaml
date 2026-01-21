@@ -1,0 +1,38 @@
+# S3 Crypto Proxy Configuration
+# Copy this file to config.yaml and adjust values
+
+# Server settings
+listen: "127.0.0.1:9000"
+
+# Public URL for presigned URLs (optional)
+# Required if presign.secret_file is configured
+public_url: "https://proxy.example.com"
+
+# Encryption settings
+encryption:
+  # Path to 32-byte (256-bit) master key file
+  # Generate with: head -c 32 /dev/urandom > master.key
+  # IMPORTANT: Back up this key! Lost key = lost data
+  key_file: "/etc/s3lockbox/master.key"
+
+# S3 Backend settings
+backend:
+  # S3 endpoint URL
+  endpoint: "https://s3.eu-central-1.amazonaws.com"
+
+  # AWS region
+  region: "eu-central-1"
+
+  # Environment variable names containing AWS credentials
+  access_key_env: "AWS_ACCESS_KEY_ID"
+  secret_key_env: "AWS_SECRET_ACCESS_KEY"
+
+# Presigned URL settings (optional)
+presign:
+  # Path to HMAC secret file for signing presigned URLs
+  # Generate with: head -c 32 /dev/urandom > presign.key
+  # Comment out to disable presigned URLs
+  secret_file: "/etc/s3lockbox/presign.key"
+
+  # Maximum expiry time in seconds (default: 86400 = 24 hours)
+  max_expiry: 86400

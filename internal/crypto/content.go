@@ -1,0 +1,440 @@
+package crypto
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"io"
+
+	"s3lockbox/internal/types"
+)
+
+// ContentEncryptor handles chunk-based content encryption using AES-256-GCM.
+type ContentEncryptor interface {
+	// Encrypt encrypts plaintext content, returning encrypted bytes.
+	Encrypt(plaintext []byte) ([]byte, error)
+
+	// Decrypt decrypts encrypted content, returning plaintext.
+	Decrypt(ciphertext []byte) ([]byte, error)
+
+	// EncryptReader returns a reader that encrypts on-the-fly.
+	EncryptReader(r io.Reader) io.Reader
+
+	// DecryptReader returns a reader that decrypts on-the-fly.
+	DecryptReader(r io.Reader) io.Reader
+
+	// DecryptRangeReader returns a reader for decrypting a range of encrypted chunks.
+	// The source should contain encrypted chunks (without the 4-byte header).
+	// startOffset is the byte offset within the first decrypted chunk to start reading.
+	// length is the total number of plaintext bytes to return (-1 for all remaining).
+	DecryptRangeReader(source io.Reader, startOffset int, length int64) io.Reader
+
+	// ChunkSize returns the plaintext chunk size.
+	ChunkSize() int
+}
+
+type contentEncryptor struct {
+	key []byte
+	gcm cipher.AEAD
+}
+
+// NewContentEncryptor creates a new content encryptor with the given 32-byte key.
+func NewContentEncryptor(key []byte) (ContentEncryptor, error) {
+	if len(key) != types.AES256KeySize {
+		return nil, errors.New("key must be 32 bytes")
+	}
+
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+
+	return &contentEncryptor{
+		key: key,
+		gcm: gcm,
+	}, nil
+}
+
+// ChunkSize returns the plaintext chunk size.
+func (c *contentEncryptor) ChunkSize() int {
+	return types.ChunkSize
+}
+
+// Encrypt encrypts the entire plaintext using chunk-based encryption.
+func (c *contentEncryptor) Encrypt(plaintext []byte) ([]byte, error) {
+	// Calculate output size
+	numChunks := (len(plaintext) + types.ChunkSize - 1) / types.ChunkSize
+	if numChunks == 0 {
+		numChunks = 1 // At least one chunk for empty content
+	}
+	outputSize := types.HeaderSize + numChunks*(types.ChunkSize+types.ChunkOverhead)
+
+	output := make([]byte, 0, outputSize)
+
+	// Write header (chunk size as uint32)
+	header := make([]byte, types.HeaderSize)
+	binary.BigEndian.PutUint32(header, uint32(types.ChunkSize))
+	output = append(output, header...)
+
+	// Handle empty content
+	if len(plaintext) == 0 {
+		chunk, err := c.encryptChunk([]byte{})
+		if err != nil {
+			return nil, err
+		}
+		output = append(output, chunk...)
+		return output, nil
+	}
+
+	// Encrypt chunks
+	for i := 0; i < len(plaintext); i += types.ChunkSize {
+		end := i + types.ChunkSize
+		if end > len(plaintext) {
+			end = len(plaintext)
+		}
+
+		chunk, err := c.encryptChunk(plaintext[i:end])
+		if err != nil {
+			return nil, err
+		}
+		output = append(output, chunk...)
+	}
+
+	return output, nil
+}
+
+// Decrypt decrypts encrypted content.
+func (c *contentEncryptor) Decrypt(ciphertext []byte) ([]byte, error) {
+	if len(ciphertext) < types.HeaderSize {
+		return nil, errors.New("ciphertext too short: missing header")
+	}
+
+	// Read header
+	chunkSize := binary.BigEndian.Uint32(ciphertext[:types.HeaderSize])
+	if chunkSize == 0 || chunkSize > types.ChunkSize*2 {
+		return nil, errors.New("invalid chunk size in header")
+	}
+
+	// Must have at least one chunk (header + minimum chunk overhead)
+	if len(ciphertext) < types.HeaderSize+types.ChunkOverhead {
+		return nil, errors.New("ciphertext too short: missing chunk data")
+	}
+
+	pos := types.HeaderSize
+	var output []byte
+
+	for pos < len(ciphertext) {
+		// Each encrypted chunk: nonce (12) + ciphertext (variable) + tag (16)
+		// Minimum chunk size is nonce + tag = 28 bytes
+		if pos+types.ChunkOverhead > len(ciphertext) {
+			return nil, errors.New("incomplete chunk")
+		}
+
+		// Find chunk end
+		remaining := len(ciphertext) - pos
+		encChunkSize := int(chunkSize) + types.ChunkOverhead
+		if remaining < encChunkSize {
+			encChunkSize = remaining
+		}
+
+		chunk, err := c.decryptChunk(ciphertext[pos : pos+encChunkSize])
+		if err != nil {
+			return nil, err
+		}
+		output = append(output, chunk...)
+		pos += encChunkSize
+	}
+
+	return output, nil
+}
+
+// encryptChunk encrypts a single chunk with a random nonce.
+func (c *contentEncryptor) encryptChunk(plaintext []byte) ([]byte, error) {
+	// Generate random nonce
+	nonce := make([]byte, types.NonceSize)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+
+	// Encrypt: nonce + ciphertext + tag
+	ciphertext := c.gcm.Seal(nil, nonce, plaintext, nil)
+
+	// Output: nonce || ciphertext (includes tag)
+	output := make([]byte, types.NonceSize+len(ciphertext))
+	copy(output[:types.NonceSize], nonce)
+	copy(output[types.NonceSize:], ciphertext)
+
+	return output, nil
+}
+
+// decryptChunk decrypts a single chunk.
+func (c *contentEncryptor) decryptChunk(chunk []byte) ([]byte, error) {
+	if len(chunk) < types.ChunkOverhead {
+		return nil, errors.New("chunk too short")
+	}
+
+	nonce := chunk[:types.NonceSize]
+	ciphertext := chunk[types.NonceSize:]
+
+	plaintext, err := c.gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		return nil, errors.New("decryption failed: authentication error")
+	}
+
+	return plaintext, nil
+}
+
+// EncryptReader returns a reader that encrypts on-the-fly.
+func (c *contentEncryptor) EncryptReader(r io.Reader) io.Reader {
+	return &encryptingReader{
+		source:    r,
+		encryptor: c,
+		buffer:    new(bytes.Buffer),
+	}
+}
+
+// DecryptReader returns a reader that decrypts on-the-fly.
+func (c *contentEncryptor) DecryptReader(r io.Reader) io.Reader {
+	return &decryptingReader{
+		source:    r,
+		encryptor: c,
+		buffer:    new(bytes.Buffer),
+	}
+}
+
+// DecryptRangeReader returns a reader for decrypting a range of encrypted chunks.
+// The source should contain encrypted chunks (without the 4-byte header).
+// startOffset is the byte offset within the first decrypted chunk to start reading.
+// length is the total number of plaintext bytes to return (-1 for all remaining).
+func (c *contentEncryptor) DecryptRangeReader(source io.Reader, startOffset int, length int64) io.Reader {
+	return &rangeDecryptingReader{
+		source:      source,
+		encryptor:   c,
+		buffer:      new(bytes.Buffer),
+		startOffset: startOffset,
+		remaining:   length,
+		firstChunk:  true,
+	}
+}
+
+// encryptingReader wraps an io.Reader with encryption.
+type encryptingReader struct {
+	source     io.Reader
+	encryptor  *contentEncryptor
+	buffer     *bytes.Buffer
+	headerDone bool
+	done       bool
+	err        error
+}
+
+func (r *encryptingReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+
+	// Write header first
+	if !r.headerDone {
+		header := make([]byte, types.HeaderSize)
+		binary.BigEndian.PutUint32(header, uint32(types.ChunkSize))
+		r.buffer.Write(header)
+		r.headerDone = true
+	}
+
+	// Fill buffer if needed
+	for r.buffer.Len() < len(p) && !r.done {
+		// Read a chunk from source
+		chunk := make([]byte, types.ChunkSize)
+		n, err := io.ReadFull(r.source, chunk)
+
+		if n > 0 {
+			encrypted, encErr := r.encryptor.encryptChunk(chunk[:n])
+			if encErr != nil {
+				r.err = encErr
+				return 0, encErr
+			}
+			r.buffer.Write(encrypted)
+		}
+
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			r.done = true
+			// If we read nothing and it's EOF, write empty chunk
+			if n == 0 && r.buffer.Len() == types.HeaderSize {
+				encrypted, encErr := r.encryptor.encryptChunk([]byte{})
+				if encErr != nil {
+					r.err = encErr
+					return 0, encErr
+				}
+				r.buffer.Write(encrypted)
+			}
+		} else if err != nil {
+			r.err = err
+			return 0, err
+		}
+	}
+
+	// Read from buffer
+	n, err := r.buffer.Read(p)
+	if err == io.EOF && r.done {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// decryptingReader wraps an io.Reader with decryption.
+type decryptingReader struct {
+	source     io.Reader
+	encryptor  *contentEncryptor
+	buffer     *bytes.Buffer
+	chunkSize  uint32
+	headerDone bool
+	done       bool
+	err        error
+}
+
+func (r *decryptingReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+
+	// Read header first
+	if !r.headerDone {
+		header := make([]byte, types.HeaderSize)
+		if _, err := io.ReadFull(r.source, header); err != nil {
+			r.err = err
+			return 0, err
+		}
+		r.chunkSize = binary.BigEndian.Uint32(header)
+		r.headerDone = true
+	}
+
+	// Fill buffer if needed
+	encChunkSize := int(r.chunkSize) + types.ChunkOverhead
+
+	for r.buffer.Len() < len(p) && !r.done {
+		// Read an encrypted chunk
+		chunk := make([]byte, encChunkSize)
+		n, err := io.ReadFull(r.source, chunk)
+
+		if n > 0 {
+			decrypted, decErr := r.encryptor.decryptChunk(chunk[:n])
+			if decErr != nil {
+				r.err = decErr
+				return 0, decErr
+			}
+			r.buffer.Write(decrypted)
+		}
+
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			r.done = true
+		} else if err != nil {
+			r.err = err
+			return 0, err
+		}
+	}
+
+	// Read from buffer
+	n, err := r.buffer.Read(p)
+	if err == io.EOF && r.done {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// rangeDecryptingReader decrypts chunks on-the-fly for range requests.
+// It handles skipping bytes at the start and limiting total output.
+type rangeDecryptingReader struct {
+	source      io.Reader
+	encryptor   *contentEncryptor
+	buffer      *bytes.Buffer
+	startOffset int   // bytes to skip in first chunk
+	remaining   int64 // bytes left to return (-1 = unlimited)
+	firstChunk  bool
+	done        bool
+	err         error
+}
+
+func (r *rangeDecryptingReader) Read(p []byte) (int, error) {
+	if r.err != nil {
+		return 0, r.err
+	}
+
+	if r.done || r.remaining == 0 {
+		return 0, io.EOF
+	}
+
+	encChunkSize := types.ChunkSize + types.ChunkOverhead
+
+	// Fill buffer if needed
+	for r.buffer.Len() < len(p) && !r.done {
+		// Read one encrypted chunk
+		chunk := make([]byte, encChunkSize)
+		n, err := io.ReadFull(r.source, chunk)
+
+		if n > 0 {
+			decrypted, decErr := r.encryptor.decryptChunk(chunk[:n])
+			if decErr != nil {
+				r.err = decErr
+				return 0, decErr
+			}
+
+			// Handle first chunk: skip startOffset bytes
+			if r.firstChunk {
+				r.firstChunk = false
+				if r.startOffset > 0 {
+					if r.startOffset >= len(decrypted) {
+						// Skip entire chunk (shouldn't happen with correct range calc)
+						r.startOffset -= len(decrypted)
+						continue
+					}
+					decrypted = decrypted[r.startOffset:]
+					r.startOffset = 0
+				}
+			}
+
+			r.buffer.Write(decrypted)
+		}
+
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			r.done = true
+		} else if err != nil {
+			r.err = err
+			return 0, err
+		}
+	}
+
+	// Determine how much to read
+	toRead := len(p)
+	if r.remaining >= 0 && int64(toRead) > r.remaining {
+		toRead = int(r.remaining)
+	}
+	if toRead > r.buffer.Len() {
+		toRead = r.buffer.Len()
+	}
+
+	if toRead == 0 {
+		if r.done {
+			return 0, io.EOF
+		}
+		return 0, nil
+	}
+
+	// Read from buffer
+	n, _ := r.buffer.Read(p[:toRead])
+
+	if r.remaining >= 0 {
+		r.remaining -= int64(n)
+		if r.remaining <= 0 {
+			r.done = true
+		}
+	}
+
+	return n, nil
+}

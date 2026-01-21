@@ -1,0 +1,310 @@
+package proxy
+
+import (
+	"context"
+	"io"
+	"sync"
+
+	"s3lockbox/internal/backend"
+	"s3lockbox/internal/crypto"
+	"s3lockbox/internal/types"
+)
+
+// Operations provides encrypted S3 operations.
+type Operations struct {
+	backend       backend.S3Backend
+	pathCrypto    crypto.PathEncryptor
+	contentCrypto crypto.ContentEncryptor
+	rangeCalc     *crypto.RangeCalculator
+
+	// Upload tracking for encrypted keys
+	uploadsMu sync.RWMutex
+	uploads   map[string]string // uploadID -> encrypted key
+}
+
+// NewOperations creates the operations handler.
+func NewOperations(
+	backend backend.S3Backend,
+	pathCrypto crypto.PathEncryptor,
+	contentCrypto crypto.ContentEncryptor,
+) *Operations {
+	return &Operations{
+		backend:       backend,
+		pathCrypto:    pathCrypto,
+		contentCrypto: contentCrypto,
+		rangeCalc:     crypto.NewRangeCalculator(contentCrypto.ChunkSize()),
+		uploads:       make(map[string]string),
+	}
+}
+
+// PutObject encrypts and stores an object using streaming.
+func (o *Operations) PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string) error {
+	// Encrypt path
+	encKey, err := o.pathCrypto.Encrypt(key)
+	if err != nil {
+		return err
+	}
+
+	// Create encrypting reader for streaming
+	encReader := o.contentCrypto.EncryptReader(body)
+
+	// Calculate encrypted size if plaintext size is known
+	var encSize int64 = -1
+	if size >= 0 {
+		encSize = crypto.CalcEncryptedSize(size)
+	}
+
+	// Store encrypted content (streams directly to backend)
+	return o.backend.PutObject(ctx, bucket, encKey, encReader, encSize, contentType)
+}
+
+// GetObject retrieves and decrypts an object using streaming.
+func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.ReadCloser, *types.ObjectMeta, error) {
+	// Encrypt path
+	encKey, err := o.pathCrypto.Encrypt(key)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Get encrypted content
+	body, meta, err := o.backend.GetObject(ctx, bucket, encKey)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Calculate plaintext size from encrypted size
+	plaintextSize := crypto.CalcPlaintextSize(meta.Size)
+	meta.Size = plaintextSize
+
+	// Create decrypting reader that wraps the body
+	decReader := o.contentCrypto.DecryptReader(body)
+
+	// Wrap to ensure body gets closed when reader is closed
+	wrappedReader := &closingReader{
+		Reader: decReader,
+		closer: body,
+	}
+
+	return wrappedReader, meta, nil
+}
+
+// closingReader wraps a Reader and closes an underlying Closer when done.
+type closingReader struct {
+	io.Reader
+	closer io.Closer
+}
+
+func (c *closingReader) Close() error {
+	return c.closer.Close()
+}
+
+// GetObjectRange retrieves and decrypts a byte range using streaming.
+// Only the requested chunks are fetched and decrypted on-the-fly.
+func (o *Operations) GetObjectRange(ctx context.Context, bucket, key string, start, end int64) (io.ReadCloser, int64, error) {
+	// Encrypt path
+	encKey, err := o.pathCrypto.Encrypt(key)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Calculate which chunks we need
+	cr := o.rangeCalc.CalculateChunks(start, end)
+	encStart, encEnd := o.rangeCalc.EncryptedByteRange(cr)
+
+	// Get encrypted chunk range (only fetches the required chunks, not the whole file)
+	body, err := o.backend.GetObjectRange(ctx, bucket, encKey, encStart, encEnd-1)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// Calculate the offset within the first chunk and total length
+	startOffset := cr.StartOffset
+	length := end - start + 1
+
+	// Create streaming decrypting reader
+	// The body contains raw encrypted chunks (no header), DecryptRangeReader handles this
+	decReader := o.contentCrypto.DecryptRangeReader(body, startOffset, length)
+
+	// Wrap to ensure body gets closed when reader is closed
+	wrappedReader := &closingReader{
+		Reader: decReader,
+		closer: body,
+	}
+
+	return wrappedReader, length, nil
+}
+
+// DeleteObject removes an object.
+func (o *Operations) DeleteObject(ctx context.Context, bucket, key string) error {
+	encKey, err := o.pathCrypto.Encrypt(key)
+	if err != nil {
+		return err
+	}
+	return o.backend.DeleteObject(ctx, bucket, encKey)
+}
+
+// HeadObject gets object metadata with corrected size.
+func (o *Operations) HeadObject(ctx context.Context, bucket, key string) (*types.ObjectMeta, error) {
+	encKey, err := o.pathCrypto.Encrypt(key)
+	if err != nil {
+		return nil, err
+	}
+
+	meta, err := o.backend.HeadObject(ctx, bucket, encKey)
+	if err != nil {
+		return nil, err
+	}
+
+	// Correct the size (remove encryption overhead)
+	meta.Size = crypto.CalcPlaintextSize(meta.Size)
+
+	return meta, nil
+}
+
+// HeadBucket checks bucket existence.
+func (o *Operations) HeadBucket(ctx context.Context, bucket string) error {
+	return o.backend.HeadBucket(ctx, bucket)
+}
+
+// ListObjects lists with decrypted keys and corrected sizes.
+func (o *Operations) ListObjects(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error) {
+	// Encrypt prefix
+	var encPrefix string
+	var err error
+	if prefix != "" {
+		encPrefix, err = o.pathCrypto.EncryptPrefix(prefix)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Encrypt delimiter path segment if present
+	encDelimiter := delimiter
+
+	// List encrypted objects
+	result, err := o.backend.ListObjects(ctx, bucket, encPrefix, encDelimiter, maxKeys, token)
+	if err != nil {
+		return nil, err
+	}
+
+	// Decrypt keys and correct sizes
+	decrypted := &types.ListResult{
+		IsTruncated: result.IsTruncated,
+		NextToken:   result.NextToken,
+	}
+
+	for _, obj := range result.Objects {
+		decKey, err := o.pathCrypto.Decrypt(obj.Key)
+		if err != nil {
+			// Skip objects we can't decrypt (might be from different key)
+			continue
+		}
+
+		decrypted.Objects = append(decrypted.Objects, types.S3Object{
+			Key:          decKey,
+			Size:         crypto.CalcPlaintextSize(obj.Size),
+			LastModified: obj.LastModified,
+			ETag:         obj.ETag,
+		})
+	}
+
+	for _, prefix := range result.CommonPrefixes {
+		decPrefix, err := o.pathCrypto.Decrypt(prefix)
+		if err != nil {
+			continue
+		}
+		decrypted.CommonPrefixes = append(decrypted.CommonPrefixes, decPrefix)
+	}
+
+	return decrypted, nil
+}
+
+// CreateMultipartUpload initiates an encrypted multipart upload.
+func (o *Operations) CreateMultipartUpload(ctx context.Context, bucket, key, contentType string) (string, error) {
+	encKey, err := o.pathCrypto.Encrypt(key)
+	if err != nil {
+		return "", err
+	}
+
+	uploadID, err := o.backend.CreateMultipartUpload(ctx, bucket, encKey, contentType)
+	if err != nil {
+		return "", err
+	}
+
+	// Track the encrypted key for this upload
+	o.uploadsMu.Lock()
+	o.uploads[uploadID] = encKey
+	o.uploadsMu.Unlock()
+
+	return uploadID, nil
+}
+
+// UploadPart uploads an encrypted part using streaming.
+func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error) {
+	// Get encrypted key
+	o.uploadsMu.RLock()
+	encKey, ok := o.uploads[uploadID]
+	o.uploadsMu.RUnlock()
+
+	if !ok {
+		// Fallback: encrypt the key
+		var err error
+		encKey, err = o.pathCrypto.Encrypt(key)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	// Create encrypting reader for streaming
+	encReader := o.contentCrypto.EncryptReader(body)
+
+	// Calculate encrypted size if plaintext size is known
+	var encSize int64 = -1
+	if size >= 0 {
+		encSize = crypto.CalcEncryptedSize(size)
+	}
+
+	return o.backend.UploadPart(ctx, bucket, encKey, uploadID, partNum, encReader, encSize)
+}
+
+// CompleteMultipartUpload finalizes an encrypted multipart upload.
+func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error {
+	// Get encrypted key
+	o.uploadsMu.Lock()
+	encKey, ok := o.uploads[uploadID]
+	if ok {
+		delete(o.uploads, uploadID)
+	}
+	o.uploadsMu.Unlock()
+
+	if !ok {
+		var err error
+		encKey, err = o.pathCrypto.Encrypt(key)
+		if err != nil {
+			return err
+		}
+	}
+
+	return o.backend.CompleteMultipartUpload(ctx, bucket, encKey, uploadID, parts)
+}
+
+// AbortMultipartUpload cancels an encrypted multipart upload.
+func (o *Operations) AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error {
+	// Get encrypted key
+	o.uploadsMu.Lock()
+	encKey, ok := o.uploads[uploadID]
+	if ok {
+		delete(o.uploads, uploadID)
+	}
+	o.uploadsMu.Unlock()
+
+	if !ok {
+		var err error
+		encKey, err = o.pathCrypto.Encrypt(key)
+		if err != nil {
+			return err
+		}
+	}
+
+	return o.backend.AbortMultipartUpload(ctx, bucket, encKey, uploadID)
+}

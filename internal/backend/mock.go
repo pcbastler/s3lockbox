@@ -1,0 +1,323 @@
+package backend
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"s3lockbox/internal/types"
+)
+
+// MockS3Backend is an in-memory S3 backend for testing.
+type MockS3Backend struct {
+	mu      sync.RWMutex
+	buckets map[string]map[string]*mockObject
+	uploads map[string]*mockUpload
+}
+
+type mockObject struct {
+	data        []byte
+	contentType string
+	lastMod     time.Time
+}
+
+type mockUpload struct {
+	bucket      string
+	key         string
+	contentType string
+	parts       map[int][]byte
+}
+
+// NewMockS3Backend creates a new mock backend.
+func NewMockS3Backend() *MockS3Backend {
+	return &MockS3Backend{
+		buckets: make(map[string]map[string]*mockObject),
+		uploads: make(map[string]*mockUpload),
+	}
+}
+
+// CreateBucket creates a bucket in the mock backend.
+func (m *MockS3Backend) CreateBucket(bucket string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.buckets[bucket] == nil {
+		m.buckets[bucket] = make(map[string]*mockObject)
+	}
+}
+
+// PutObject stores an object.
+func (m *MockS3Backend) PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.buckets[bucket] == nil {
+		return types.ErrNoSuchBucket
+	}
+
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+
+	m.buckets[bucket][key] = &mockObject{
+		data:        data,
+		contentType: contentType,
+		lastMod:     time.Now(),
+	}
+
+	return nil
+}
+
+// GetObject retrieves an object.
+func (m *MockS3Backend) GetObject(ctx context.Context, bucket, key string) (io.ReadCloser, *types.ObjectMeta, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, nil, types.ErrNoSuchBucket
+	}
+
+	obj, ok := m.buckets[bucket][key]
+	if !ok {
+		return nil, nil, types.ErrNoSuchKey
+	}
+
+	meta := &types.ObjectMeta{
+		Size:         int64(len(obj.data)),
+		ContentType:  obj.contentType,
+		LastModified: obj.lastMod,
+		ETag:         "\"mock-etag\"",
+	}
+
+	return io.NopCloser(bytes.NewReader(obj.data)), meta, nil
+}
+
+// GetObjectRange retrieves a byte range.
+func (m *MockS3Backend) GetObjectRange(ctx context.Context, bucket, key string, start, end int64) (io.ReadCloser, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, types.ErrNoSuchBucket
+	}
+
+	obj, ok := m.buckets[bucket][key]
+	if !ok {
+		return nil, types.ErrNoSuchKey
+	}
+
+	if start < 0 {
+		start = 0
+	}
+	if end >= int64(len(obj.data)) {
+		end = int64(len(obj.data)) - 1
+	}
+	if start > end {
+		return nil, types.ErrInvalidRange
+	}
+
+	return io.NopCloser(bytes.NewReader(obj.data[start : end+1])), nil
+}
+
+// DeleteObject removes an object.
+func (m *MockS3Backend) DeleteObject(ctx context.Context, bucket, key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.buckets[bucket] == nil {
+		return types.ErrNoSuchBucket
+	}
+
+	delete(m.buckets[bucket], key)
+	return nil
+}
+
+// HeadObject gets object metadata.
+func (m *MockS3Backend) HeadObject(ctx context.Context, bucket, key string) (*types.ObjectMeta, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, types.ErrNoSuchBucket
+	}
+
+	obj, ok := m.buckets[bucket][key]
+	if !ok {
+		return nil, types.ErrNoSuchKey
+	}
+
+	return &types.ObjectMeta{
+		Size:         int64(len(obj.data)),
+		ContentType:  obj.contentType,
+		LastModified: obj.lastMod,
+		ETag:         "\"mock-etag\"",
+	}, nil
+}
+
+// HeadBucket checks bucket existence.
+func (m *MockS3Backend) HeadBucket(ctx context.Context, bucket string) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return types.ErrNoSuchBucket
+	}
+	return nil
+}
+
+// ListObjects lists objects with prefix filtering.
+func (m *MockS3Backend) ListObjects(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, types.ErrNoSuchBucket
+	}
+
+	result := &types.ListResult{}
+	prefixSet := make(map[string]bool)
+
+	// Collect and sort keys
+	var keys []string
+	for key := range m.buckets[bucket] {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		obj := m.buckets[bucket][key]
+
+		// Apply prefix filter
+		if prefix != "" && !strings.HasPrefix(key, prefix) {
+			continue
+		}
+
+		// Apply delimiter (for common prefixes)
+		if delimiter != "" {
+			suffix := key[len(prefix):]
+			if idx := strings.Index(suffix, delimiter); idx >= 0 {
+				commonPrefix := prefix + suffix[:idx+1]
+				if !prefixSet[commonPrefix] {
+					prefixSet[commonPrefix] = true
+					result.CommonPrefixes = append(result.CommonPrefixes, commonPrefix)
+				}
+				continue
+			}
+		}
+
+		result.Objects = append(result.Objects, types.S3Object{
+			Key:          key,
+			Size:         int64(len(obj.data)),
+			LastModified: obj.lastMod,
+			ETag:         "\"mock-etag\"",
+		})
+
+		if maxKeys > 0 && len(result.Objects) >= maxKeys {
+			result.IsTruncated = true
+			break
+		}
+	}
+
+	return result, nil
+}
+
+// CreateMultipartUpload initiates a multipart upload.
+func (m *MockS3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, contentType string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.buckets[bucket] == nil {
+		return "", types.ErrNoSuchBucket
+	}
+
+	uploadID := "mock-upload-" + key
+	m.uploads[uploadID] = &mockUpload{
+		bucket:      bucket,
+		key:         key,
+		contentType: contentType,
+		parts:       make(map[int][]byte),
+	}
+
+	return uploadID, nil
+}
+
+// UploadPart uploads a part.
+func (m *MockS3Backend) UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	upload, ok := m.uploads[uploadID]
+	if !ok {
+		return "", types.ErrNoSuchKey
+	}
+
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return "", err
+	}
+
+	upload.parts[partNum] = data
+	return "\"mock-part-etag\"", nil
+}
+
+// CompleteMultipartUpload finalizes the upload.
+func (m *MockS3Backend) CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	upload, ok := m.uploads[uploadID]
+	if !ok {
+		return types.ErrNoSuchKey
+	}
+
+	// Assemble parts in order
+	var data []byte
+	for _, p := range parts {
+		partData, ok := upload.parts[p.PartNumber]
+		if !ok {
+			return types.ErrNoSuchKey
+		}
+		data = append(data, partData...)
+	}
+
+	// Store assembled object
+	if m.buckets[bucket] == nil {
+		m.buckets[bucket] = make(map[string]*mockObject)
+	}
+	m.buckets[bucket][key] = &mockObject{
+		data:        data,
+		contentType: upload.contentType,
+		lastMod:     time.Now(),
+	}
+
+	delete(m.uploads, uploadID)
+	return nil
+}
+
+// AbortMultipartUpload cancels the upload.
+func (m *MockS3Backend) AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.uploads, uploadID)
+	return nil
+}
+
+// GetRawObject returns the raw stored data for testing.
+func (m *MockS3Backend) GetRawObject(bucket, key string) ([]byte, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, false
+	}
+	obj, ok := m.buckets[bucket][key]
+	if !ok {
+		return nil, false
+	}
+	return obj.data, true
+}
