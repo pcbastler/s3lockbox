@@ -48,6 +48,7 @@ func NewPathEncryptor(key []byte) (PathEncryptor, error) {
 }
 
 // Encrypt encrypts a path segment by segment.
+// S3 keys should not have leading slashes.
 func (p *pathEncryptor) Encrypt(path string) (string, error) {
 	if path == "" {
 		return "", nil
@@ -59,7 +60,7 @@ func (p *pathEncryptor) Encrypt(path string) (string, error) {
 
 	segments := splitPath(path)
 	if len(segments) == 0 {
-		return "/", nil
+		return "", nil
 	}
 
 	encrypted := make([]string, len(segments))
@@ -74,18 +75,19 @@ func (p *pathEncryptor) Encrypt(path string) (string, error) {
 		parentHash = computeParentHash(segment)
 	}
 
-	return "/" + strings.Join(encrypted, "/"), nil
+	return strings.Join(encrypted, "/"), nil
 }
 
 // Decrypt decrypts an encrypted path.
+// S3 keys should not have leading slashes.
 func (p *pathEncryptor) Decrypt(encryptedPath string) (string, error) {
-	if encryptedPath == "" || encryptedPath == "/" {
-		return encryptedPath, nil
+	if encryptedPath == "" {
+		return "", nil
 	}
 
 	segments := splitPath(encryptedPath)
 	if len(segments) == 0 {
-		return "/", nil
+		return "", nil
 	}
 
 	decrypted := make([]string, len(segments))
@@ -100,7 +102,7 @@ func (p *pathEncryptor) Decrypt(encryptedPath string) (string, error) {
 		parentHash = computeParentHash(dec)
 	}
 
-	return "/" + strings.Join(decrypted, "/"), nil
+	return strings.Join(decrypted, "/"), nil
 }
 
 // EncryptPrefix encrypts a prefix, preserving trailing slash.

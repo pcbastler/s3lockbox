@@ -23,21 +23,16 @@ type Handler struct {
 
 // normalizeKey cleans up and validates an object key.
 // Returns empty string for invalid keys.
+// S3 keys should not have leading slashes.
 func normalizeKey(key string) string {
-	// Add leading slash if missing
 	if key == "" {
 		return ""
 	}
-	if !strings.HasPrefix(key, "/") {
-		key = "/" + key
-	}
+	// Remove leading slashes (S3 keys don't use them)
+	key = strings.TrimLeft(key, "/")
 	// Remove duplicate slashes
 	for strings.Contains(key, "//") {
 		key = strings.ReplaceAll(key, "//", "/")
-	}
-	// Don't allow root-only path
-	if key == "/" {
-		return ""
 	}
 	return key
 }

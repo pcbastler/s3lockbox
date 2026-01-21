@@ -20,21 +20,33 @@ func newTestPathEncryptor(t *testing.T) PathEncryptor {
 func TestPathEncryptionRoundTrip(t *testing.T) {
 	enc := newTestPathEncryptor(t)
 
-	tests := []string{
-		"",
-		"/",
-		"/test.txt",
-		"/backup/2024/januar/gehalt.pdf",
-		"/a/b/c/d/e/f/g.txt",
-		"/simple",
-		"/with spaces/file name.txt",
+	// S3 keys should not have leading slashes - they get stripped
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{"", ""},
+		{"test.txt", "test.txt"},
+		{"backup/2024/januar/gehalt.pdf", "backup/2024/januar/gehalt.pdf"},
+		{"a/b/c/d/e/f/g.txt", "a/b/c/d/e/f/g.txt"},
+		{"simple", "simple"},
+		{"with spaces/file name.txt", "with spaces/file name.txt"},
+		// Leading slashes get stripped (splitPath removes empty segments)
+		{"/", ""},
+		{"/test.txt", "test.txt"},
+		{"/backup/2024/file.pdf", "backup/2024/file.pdf"},
 	}
 
-	for _, path := range tests {
-		t.Run(path, func(t *testing.T) {
-			encrypted, err := enc.Encrypt(path)
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			encrypted, err := enc.Encrypt(tt.input)
 			if err != nil {
 				t.Fatalf("encrypt error: %v", err)
+			}
+
+			// Encrypted output should never have leading slash
+			if encrypted != "" && strings.HasPrefix(encrypted, "/") {
+				t.Errorf("encrypted has leading slash: %q", encrypted)
 			}
 
 			decrypted, err := enc.Decrypt(encrypted)
@@ -42,16 +54,9 @@ func TestPathEncryptionRoundTrip(t *testing.T) {
 				t.Fatalf("decrypt error: %v", err)
 			}
 
-			// Normalize paths for comparison
-			expected := path
-			if expected == "" {
-				expected = ""
-			} else if !strings.HasPrefix(expected, "/") {
-				expected = "/" + expected
-			}
-
-			if decrypted != expected {
-				t.Errorf("round-trip failed:\n  input:     %q\n  encrypted: %q\n  decrypted: %q", path, encrypted, decrypted)
+			if decrypted != tt.expected {
+				t.Errorf("round-trip failed:\n  input:     %q\n  encrypted: %q\n  decrypted: %q\n  expected:  %q",
+					tt.input, encrypted, decrypted, tt.expected)
 			}
 		})
 	}
@@ -60,7 +65,7 @@ func TestPathEncryptionRoundTrip(t *testing.T) {
 func TestPathEncryptionDeterministic(t *testing.T) {
 	enc := newTestPathEncryptor(t)
 
-	path := "/backup/2024/file.txt"
+	path := "backup/2024/file.txt"
 
 	enc1, _ := enc.Encrypt(path)
 	enc2, _ := enc.Encrypt(path)
@@ -74,8 +79,8 @@ func TestPathEncryptionContextIsolation(t *testing.T) {
 	enc := newTestPathEncryptor(t)
 
 	// Same segment at different depths should produce different ciphertext
-	path1 := "/a/2024/"
-	path2 := "/b/2024/"
+	path1 := "a/2024"
+	path2 := "b/2024"
 
 	enc1, err := enc.Encrypt(path1)
 	if err != nil {
@@ -88,8 +93,8 @@ func TestPathEncryptionContextIsolation(t *testing.T) {
 	}
 
 	// Extract the "2024" segments (second segment in each path)
-	seg1 := strings.Split(enc1, "/")[2]
-	seg2 := strings.Split(enc2, "/")[2]
+	seg1 := strings.Split(enc1, "/")[1]
+	seg2 := strings.Split(enc2, "/")[1]
 
 	if seg1 == seg2 {
 		t.Errorf("same segment should encrypt differently under different parents: both are %q", seg1)
@@ -100,8 +105,8 @@ func TestPathEncryptionSameDepthDifferentParent(t *testing.T) {
 	enc := newTestPathEncryptor(t)
 
 	// "file.txt" at same depth but different parents
-	path1 := "/dir1/file.txt"
-	path2 := "/dir2/file.txt"
+	path1 := "dir1/file.txt"
+	path2 := "dir2/file.txt"
 
 	enc1, _ := enc.Encrypt(path1)
 	enc2, _ := enc.Encrypt(path2)
@@ -110,7 +115,7 @@ func TestPathEncryptionSameDepthDifferentParent(t *testing.T) {
 	parts1 := strings.Split(enc1, "/")
 	parts2 := strings.Split(enc2, "/")
 
-	if parts1[2] == parts2[2] {
+	if parts1[1] == parts2[1] {
 		t.Error("file.txt should encrypt differently under different parents")
 	}
 }
@@ -118,7 +123,7 @@ func TestPathEncryptionSameDepthDifferentParent(t *testing.T) {
 func TestPathEncryptionBase62Output(t *testing.T) {
 	enc := newTestPathEncryptor(t)
 
-	path := "/test/path/file.txt"
+	path := "test/path/file.txt"
 	encrypted, err := enc.Encrypt(path)
 	if err != nil {
 		t.Fatalf("encrypt error: %v", err)
@@ -142,9 +147,9 @@ func TestPathEncryptPrefix(t *testing.T) {
 		prefix              string
 		expectTrailingSlash bool
 	}{
-		{"/backup/", true},
-		{"/backup", false},
-		{"/", false},
+		{"backup/", true},
+		{"backup", false},
+		{"folder/sub/", true},
 		{"", false},
 	}
 
@@ -155,11 +160,16 @@ func TestPathEncryptPrefix(t *testing.T) {
 				t.Fatalf("encrypt prefix error: %v", err)
 			}
 
+			// Should never have leading slash
+			if encrypted != "" && strings.HasPrefix(encrypted, "/") {
+				t.Errorf("encrypted prefix has leading slash: %q", encrypted)
+			}
+
 			hasTrailing := strings.HasSuffix(encrypted, "/")
 			if tt.expectTrailingSlash && !hasTrailing {
 				t.Errorf("expected trailing slash in %q", encrypted)
 			}
-			if !tt.expectTrailingSlash && tt.prefix != "" && tt.prefix != "/" && hasTrailing {
+			if !tt.expectTrailingSlash && tt.prefix != "" && hasTrailing {
 				t.Errorf("unexpected trailing slash in %q", encrypted)
 			}
 		})
@@ -170,10 +180,10 @@ func TestPathEncryptionUnicode(t *testing.T) {
 	enc := newTestPathEncryptor(t)
 
 	paths := []string{
-		"/Bäckerei/Brötchen.pdf",
-		"/日本語/ファイル.txt",
-		"/emoji/📁/file.txt",
-		"/Ümläuts/Öffnen.doc",
+		"Bäckerei/Brötchen.pdf",
+		"日本語/ファイル.txt",
+		"emoji/📁/file.txt",
+		"Ümläuts/Öffnen.doc",
 	}
 
 	for _, path := range paths {
@@ -238,7 +248,7 @@ func TestSplitPath(t *testing.T) {
 func BenchmarkPathEncrypt(b *testing.B) {
 	key := make([]byte, 32)
 	enc, _ := NewPathEncryptor(key)
-	path := "/backup/2024/01/document.pdf"
+	path := "backup/2024/01/document.pdf"
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -249,7 +259,7 @@ func BenchmarkPathEncrypt(b *testing.B) {
 func BenchmarkPathDecrypt(b *testing.B) {
 	key := make([]byte, 32)
 	enc, _ := NewPathEncryptor(key)
-	path := "/backup/2024/01/document.pdf"
+	path := "backup/2024/01/document.pdf"
 	encrypted, _ := enc.Encrypt(path)
 
 	b.ResetTimer()
