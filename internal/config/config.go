@@ -30,9 +30,11 @@ type EncryptionConfig struct {
 type BackendConfig struct {
 	Endpoint     string `yaml:"endpoint"`
 	Region       string `yaml:"region"`
-	AccessKeyEnv string `yaml:"access_key_env"`
-	SecretKeyEnv string `yaml:"secret_key_env"`
-	Bucket       string `yaml:"bucket"` // Optional default bucket
+	AccessKey    string `yaml:"access_key"`     // Direct credential (optional)
+	SecretKey    string `yaml:"secret_key"`     // Direct credential (optional)
+	AccessKeyEnv string `yaml:"access_key_env"` // Env var name to override access_key
+	SecretKeyEnv string `yaml:"secret_key_env"` // Env var name to override secret_key
+	Bucket       string `yaml:"bucket"`         // Optional default bucket
 }
 
 // PresignConfig holds presigned URL settings.
@@ -109,21 +111,13 @@ func (c *Config) Validate() error {
 		return errors.New("backend endpoint is required")
 	}
 
-	if c.Backend.AccessKeyEnv == "" {
-		return errors.New("backend access_key_env is required")
+	// Check that credentials are available (either direct or via env)
+	if c.Backend.GetAccessKey() == "" {
+		return errors.New("backend access_key is required (set directly or via access_key_env)")
 	}
 
-	if c.Backend.SecretKeyEnv == "" {
-		return errors.New("backend secret_key_env is required")
-	}
-
-	// Check that credentials are available in environment
-	if os.Getenv(c.Backend.AccessKeyEnv) == "" {
-		return fmt.Errorf("environment variable %s not set", c.Backend.AccessKeyEnv)
-	}
-
-	if os.Getenv(c.Backend.SecretKeyEnv) == "" {
-		return fmt.Errorf("environment variable %s not set", c.Backend.SecretKeyEnv)
+	if c.Backend.GetSecretKey() == "" {
+		return errors.New("backend secret_key is required (set directly or via secret_key_env)")
 	}
 
 	if c.PublicURL == "" && c.Presign.SecretFile != "" {
@@ -148,12 +142,24 @@ func LoadKey(path string) ([]byte, error) {
 	return data[:types.AES256KeySize], nil
 }
 
-// GetAccessKey returns the S3 access key from environment.
+// GetAccessKey returns the S3 access key.
+// Environment variable (if configured) takes precedence over direct config value.
 func (c *BackendConfig) GetAccessKey() string {
-	return os.Getenv(c.AccessKeyEnv)
+	if c.AccessKeyEnv != "" {
+		if val := os.Getenv(c.AccessKeyEnv); val != "" {
+			return val
+		}
+	}
+	return c.AccessKey
 }
 
-// GetSecretKey returns the S3 secret key from environment.
+// GetSecretKey returns the S3 secret key.
+// Environment variable (if configured) takes precedence over direct config value.
 func (c *BackendConfig) GetSecretKey() string {
-	return os.Getenv(c.SecretKeyEnv)
+	if c.SecretKeyEnv != "" {
+		if val := os.Getenv(c.SecretKeyEnv); val != "" {
+			return val
+		}
+	}
+	return c.SecretKey
 }

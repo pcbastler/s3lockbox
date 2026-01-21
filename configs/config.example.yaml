@@ -48,9 +48,19 @@ backend:
   # Some providers require specific region values
   region: "eu-central-1"
 
-  # Environment variable names for credentials
-  # The proxy reads credentials from these env vars at startup
-  # This allows using different var names per provider (see .env.example)
+  # S3 Credentials - two options:
+  #
+  # Option 1: Set credentials directly in config
+  # access_key: "your-access-key-id"
+  # secret_key: "your-secret-access-key"
+  #
+  # Option 2: Read from environment variables (recommended for production)
+  # access_key_env: "AWS_ACCESS_KEY_ID"
+  # secret_key_env: "AWS_SECRET_ACCESS_KEY"
+  #
+  # You can combine both: set direct values as defaults, env vars override if set
+  access_key: ""
+  secret_key: ""
   access_key_env: "AWS_ACCESS_KEY_ID"
   secret_key_env: "AWS_SECRET_ACCESS_KEY"
 
