@@ -57,7 +57,7 @@ func (o *Operations) PutObject(ctx context.Context, bucket, key string, body io.
 		return err
 	}
 
-	log.Printf("[PUT] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
+	log.Printf("[PUT] bucket=%s path=%q size=%d -> encrypted=%q", bucket, key, size, encKey)
 
 	// Encrypt metadata (ContentType)
 	var s3Metadata map[string]string
@@ -90,8 +90,6 @@ func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.Read
 		return nil, nil, err
 	}
 
-	log.Printf("[GET] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
-
 	// Get encrypted content
 	body, meta, err := o.backend.GetObject(ctx, bucket, encKey)
 	if err != nil {
@@ -101,6 +99,8 @@ func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.Read
 	// Calculate plaintext size from encrypted size
 	plaintextSize := crypto.CalcPlaintextSize(meta.Size)
 	meta.Size = plaintextSize
+
+	log.Printf("[GET] bucket=%s path=%q size=%d -> encrypted=%q", bucket, key, plaintextSize, encKey)
 
 	// Decrypt metadata to restore original ContentType
 	o.decryptMetadata(meta)
@@ -136,7 +136,7 @@ func (o *Operations) GetObjectRange(ctx context.Context, bucket, key string, sta
 		return nil, 0, err
 	}
 
-	log.Printf("[GET-RANGE] bucket=%s path=%q range=%d-%d -> encrypted=%q", bucket, key, start, end, encKey)
+	log.Printf("[GET-RANGE] bucket=%s path=%q range=%d-%d (%d bytes) -> encrypted=%q", bucket, key, start, end, end-start+1, encKey)
 
 	// Calculate which chunks we need
 	cr := o.rangeCalc.CalculateChunks(start, end)
