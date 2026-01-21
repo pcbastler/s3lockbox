@@ -17,9 +17,21 @@ import (
 	"s3lockbox/internal/proxy"
 )
 
+// Version information set via ldflags at build time
+var (
+	commit    = "dev"
+	buildTime = "unknown"
+)
+
 func main() {
 	configPath := flag.String("config", "config.yaml", "Path to configuration file")
+	showVersion := flag.Bool("version", false, "Show version information and exit")
 	flag.Parse()
+
+	if *showVersion {
+		log.Printf("S3 Lockbox commit=%s built=%s", commit, buildTime)
+		return
+	}
 
 	// Load configuration
 	cfg, err := config.Load(*configPath)
@@ -27,7 +39,7 @@ func main() {
 		log.Fatalf("Failed to load config: %v", err)
 	}
 
-	log.Printf("Starting S3 Crypto Proxy")
+	log.Printf("Starting S3 Crypto Proxy (commit=%s)", commit)
 	log.Printf("Listen: %s", cfg.Listen)
 	log.Printf("Backend: %s", cfg.Backend.Endpoint)
 

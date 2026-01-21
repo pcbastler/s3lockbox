@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"io"
+	"log"
 	"sync"
 
 	"s3lockbox/internal/backend"
@@ -45,6 +46,8 @@ func (o *Operations) PutObject(ctx context.Context, bucket, key string, body io.
 		return err
 	}
 
+	log.Printf("[PUT] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
+
 	// Create encrypting reader for streaming
 	encReader := o.contentCrypto.EncryptReader(body)
 
@@ -65,6 +68,8 @@ func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.Read
 	if err != nil {
 		return nil, nil, err
 	}
+
+	log.Printf("[GET] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
 
 	// Get encrypted content
 	body, meta, err := o.backend.GetObject(ctx, bucket, encKey)
@@ -140,6 +145,7 @@ func (o *Operations) DeleteObject(ctx context.Context, bucket, key string) error
 	if err != nil {
 		return err
 	}
+	log.Printf("[DELETE] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
 	return o.backend.DeleteObject(ctx, bucket, encKey)
 }
 
@@ -177,6 +183,8 @@ func (o *Operations) ListObjects(ctx context.Context, bucket, prefix, delimiter 
 			return nil, err
 		}
 	}
+
+	log.Printf("[LIST] bucket=%s prefix=%q -> encrypted_prefix=%q", bucket, prefix, encPrefix)
 
 	// Encrypt delimiter path segment if present
 	encDelimiter := delimiter
