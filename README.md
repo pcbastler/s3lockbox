@@ -1,0 +1,130 @@
+# S3 Lockbox
+
+An S3-compatible proxy that transparently encrypts all data (paths and contents) before storing it in any S3-compatible backend.
+
+```
+┌──────────┐             ┌─────────────────┐             ┌──────────┐
+│  Client  │  Plaintext  │  CRYPTO PROXY   │  Ciphertext │    S3    │
+│          │ ──────────► │                 │ ──────────► │  Backend │
+│          │   (local)   │  - Paths        │  (always)   │          │
+│          │             │  - Contents     │             │          │
+└──────────┘             └─────────────────┘             └──────────┘
+                                 │
+                          Key stays here
+```
+
+## Features
+
+- **Path Encryption**: Object keys are encrypted and encoded, hiding your directory structure
+- **Content Encryption**: All object data is encrypted using AES-256-GCM
+- **S3-Compatible API**: Works with existing S3 clients and tools
+- **Multipart Upload Support**: Handle large files with encrypted multipart uploads
+- **Range Requests**: Efficient partial reads of encrypted content
+- **Presigned URLs**: Generate temporary access URLs without exposing credentials
+- **Multi-Provider Support**: Works with AWS S3, Hetzner, Wasabi, Backblaze B2, Cloudflare R2, MinIO, and more
+
+## Quick Start
+
+### 1. Generate encryption keys
+
+```bash
+make generate-keys
+```
+
+This creates `keys/master.key` and `keys/presign.key` with proper permissions.
+
+### 2. Configure
+
+Copy and edit the example configuration:
+
+```bash
+cp configs/config.example.yaml config.yaml
+```
+
+Or use environment variables with Docker (see `.env.example`).
+
+### 3. Run
+
+**Local:**
+
+```bash
+make build
+./bin/s3proxy -config config.yaml
+```
+
+**Docker:**
+
+```bash
+cp .env.example .env
+# Edit .env with your settings
+docker-compose up -d
+```
+
+## Configuration
+
+See [configs/config.example.yaml](configs/config.example.yaml) for all options with detailed documentation.
+
+Key settings:
+
+| Setting | Description |
+|---------|-------------|
+| `listen` | Address and port to bind (e.g., `127.0.0.1:9000`) |
+| `public_url` | Public URL for presigned URLs |
+| `encryption.key_file` | Path to 32-byte master encryption key |
+| `backend.endpoint` | S3-compatible endpoint URL |
+| `backend.region` | S3 region |
+| `presign.secret_file` | Path to presign HMAC secret (optional) |
+
+## API
+
+S3 Lockbox exposes a standard S3-compatible API:
+
+| Operation | Endpoint |
+|-----------|----------|
+| List Objects | `GET /{bucket}` |
+| Get Object | `GET /{bucket}/{key}` |
+| Put Object | `PUT /{bucket}/{key}` |
+| Delete Object | `DELETE /{bucket}/{key}` |
+| Head Object | `HEAD /{bucket}/{key}` |
+| Head Bucket | `HEAD /{bucket}` |
+| Multipart Upload | Standard S3 multipart API |
+
+### Presigned URLs
+
+Generate temporary access URLs:
+
+```bash
+curl -X POST http://localhost:9000/_presign \
+  -H "Content-Type: application/json" \
+  -d '{"bucket": "mybucket", "key": "path/to/file.txt", "method": "GET", "expires_in": 3600}'
+```
+
+## Development
+
+```bash
+# Run tests
+make test
+
+# Run with coverage
+make test-coverage
+
+# Format code
+make fmt
+
+# Run linter
+make lint
+
+# Build for all platforms
+make build-all
+```
+
+## Security
+
+- **Master Key**: Back up your master key securely. Lost key = lost data (unrecoverable).
+- **Key Isolation**: Use separate keys for encryption and presigning.
+- **File Permissions**: Key files should be `chmod 600`.
+- Never commit keys or `.env` files to version control.
+
+## License
+
+This software is proprietary. See [LICENSE](LICENSE) for details.
