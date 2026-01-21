@@ -1,7 +1,10 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
+	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -29,8 +32,15 @@ type Operations struct {
 }
 
 type uploadInfo struct {
-	encKey   string
-	metadata map[string]string
+	encKey           string
+	metadata         map[string]string
+	pendingPlain     []byte            // Partial chunk from last completed part
+	lastCompletePart int               // Highest part number processed in order
+	waitingParts     map[int]*partData // Parts waiting for predecessor
+}
+
+type partData struct {
+	plaintext []byte // Buffered plaintext
 }
 
 // NewOperations creates the operations handler.
@@ -332,60 +342,125 @@ func (o *Operations) CreateMultipartUpload(ctx context.Context, bucket, key, con
 	// Track the encrypted key and metadata for this upload
 	o.uploadsMu.Lock()
 	o.uploads[uploadID] = &uploadInfo{
-		encKey:   encKey,
-		metadata: s3Metadata,
+		encKey:       encKey,
+		metadata:     s3Metadata,
+		waitingParts: make(map[int]*partData),
 	}
 	o.uploadsMu.Unlock()
 
 	return uploadID, nil
 }
 
-// UploadPart uploads an encrypted part using streaming.
-// Part 1 includes the encryption header, parts 2+ do not.
+// UploadPart uploads an encrypted part with chunk alignment.
+// Buffers partial chunks to ensure all chunks except the last are full-sized.
+// Handles out-of-order part uploads by buffering until predecessor completes.
 func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error) {
-	// Get encrypted key
-	o.uploadsMu.RLock()
+	// Get upload info
+	o.uploadsMu.Lock()
 	info, ok := o.uploads[uploadID]
-	o.uploadsMu.RUnlock()
-
-	var encKey string
-	if ok {
-		encKey = info.encKey
-	} else {
-		// Fallback: encrypt the key
-		var err error
-		encKey, err = o.pathCrypto.Encrypt(key)
+	if !ok {
+		o.uploadsMu.Unlock()
+		// Fallback: create new upload info
+		encKey, err := o.pathCrypto.Encrypt(key)
 		if err != nil {
 			return "", err
 		}
-	}
-
-	// Create encrypting reader for streaming
-	// Part 1 gets the header, subsequent parts don't (S3 concatenates parts)
-	var encReader io.Reader
-	if partNum == 1 {
-		encReader = o.contentCrypto.EncryptReader(body)
-	} else {
-		encReader = o.contentCrypto.EncryptReaderNoHeader(body)
-	}
-
-	// Calculate encrypted size if plaintext size is known
-	var encSize int64 = -1
-	if size >= 0 {
-		if partNum == 1 {
-			encSize = o.contentCrypto.CalcEncryptedSize(size)
-		} else {
-			// Parts 2+ don't have header, so subtract header size
-			encSize = o.contentCrypto.CalcEncryptedSize(size) - int64(types.HeaderSize)
+		info = &uploadInfo{
+			encKey:       encKey,
+			waitingParts: make(map[int]*partData),
 		}
+		o.uploadsMu.Lock()
+		o.uploads[uploadID] = info
+	}
+	o.uploadsMu.Unlock()
+
+	// Read all plaintext into memory
+	allPlain, err := io.ReadAll(body)
+	if err != nil {
+		return "", fmt.Errorf("read part data: %w", err)
 	}
 
-	return o.backend.UploadPart(ctx, bucket, encKey, uploadID, partNum, encReader, encSize)
+	log.Printf("[UPLOAD-PART] bucket=%s uploadID=%s part=%d size=%d", bucket, uploadID, partNum, len(allPlain))
+
+	o.uploadsMu.Lock()
+	defer o.uploadsMu.Unlock()
+
+	// If this part's predecessor isn't complete, buffer and return a generated ETag
+	if partNum > info.lastCompletePart+1 {
+		info.waitingParts[partNum] = &partData{plaintext: allPlain}
+		// Generate deterministic ETag from plaintext (MD5)
+		hash := md5.Sum(allPlain)
+		etag := "\"" + hex.EncodeToString(hash[:]) + "\""
+		log.Printf("[UPLOAD-PART] part %d buffered (waiting for part %d)", partNum, info.lastCompletePart+1)
+		return etag, nil
+	}
+
+	// Process this part and any waiting successors
+	return o.processPartChain(ctx, bucket, uploadID, info, partNum, allPlain)
+}
+
+// processPartChain processes a part and any buffered successors sequentially.
+// Must be called with uploadsMu held.
+func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID string, info *uploadInfo, startPartNum int, startPlaintext []byte) (string, error) {
+	var lastEtag string
+	currentPart := startPartNum
+	currentPlain := startPlaintext
+	chunkSize := o.contentCrypto.ChunkSize()
+
+	for {
+		// Combine with pending plaintext from previous part
+		combined := append(info.pendingPlain, currentPlain...)
+
+		// Split into complete chunks + remainder
+		numComplete := len(combined) / chunkSize
+		toEncrypt := combined[:numComplete*chunkSize]
+		info.pendingPlain = make([]byte, len(combined)-numComplete*chunkSize)
+		copy(info.pendingPlain, combined[numComplete*chunkSize:])
+
+		log.Printf("[UPLOAD-PART] part %d: %d bytes combined, %d complete chunks, %d bytes pending",
+			currentPart, len(combined), numComplete, len(info.pendingPlain))
+
+		// Encrypt only complete chunks
+		var encReader io.Reader
+		if currentPart == 1 {
+			encReader = o.contentCrypto.EncryptReader(bytes.NewReader(toEncrypt))
+		} else {
+			encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(toEncrypt))
+		}
+
+		// Calculate encrypted size
+		var encSize int64
+		if currentPart == 1 {
+			encSize = o.contentCrypto.CalcEncryptedSize(int64(len(toEncrypt)))
+		} else {
+			encSize = o.contentCrypto.CalcEncryptedSize(int64(len(toEncrypt))) - int64(types.HeaderSize)
+		}
+
+		// Upload to S3
+		etag, err := o.backend.UploadPart(ctx, bucket, info.encKey, uploadID, currentPart, encReader, encSize)
+		if err != nil {
+			return "", fmt.Errorf("upload part %d: %w", currentPart, err)
+		}
+		lastEtag = etag
+		info.lastCompletePart = currentPart
+
+		// Check if next part is waiting
+		nextPart, ok := info.waitingParts[currentPart+1]
+		if !ok {
+			break
+		}
+		delete(info.waitingParts, currentPart+1)
+		currentPart++
+		currentPlain = nextPart.plaintext
+	}
+
+	return lastEtag, nil
 }
 
 // CompleteMultipartUpload finalizes an encrypted multipart upload.
+// If there's pending plaintext from the last part, uploads it as the final part.
 func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error {
-	// Get encrypted key
+	// Get upload info
 	o.uploadsMu.Lock()
 	info, ok := o.uploads[uploadID]
 	if ok {
@@ -402,6 +477,27 @@ func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, u
 		if err != nil {
 			return err
 		}
+	}
+
+	// If there's pending plaintext, upload as final part
+	if ok && len(info.pendingPlain) > 0 {
+		finalPartNum := info.lastCompletePart + 1
+		log.Printf("[COMPLETE-MULTIPART] uploading final part %d with %d pending bytes", finalPartNum, len(info.pendingPlain))
+
+		// Encrypt pending data (no header since it's not part 1)
+		encReader := o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(info.pendingPlain))
+		encSize := o.contentCrypto.CalcEncryptedSize(int64(len(info.pendingPlain))) - int64(types.HeaderSize)
+
+		etag, err := o.backend.UploadPart(ctx, bucket, encKey, uploadID, finalPartNum, encReader, encSize)
+		if err != nil {
+			return fmt.Errorf("upload final part: %w", err)
+		}
+
+		// Add to parts list
+		parts = append(parts, types.CompletedPart{
+			PartNumber: finalPartNum,
+			ETag:       etag,
+		})
 	}
 
 	return o.backend.CompleteMultipartUpload(ctx, bucket, encKey, uploadID, parts)

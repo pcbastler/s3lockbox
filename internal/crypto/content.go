@@ -188,6 +188,7 @@ func (c *contentEncryptor) Decrypt(ciphertext []byte) ([]byte, error) {
 }
 
 // encryptChunk encrypts a single chunk with a random nonce.
+// Format: nonce(12) + ciphertext + tag(16)
 func (c *contentEncryptor) encryptChunk(plaintext []byte) ([]byte, error) {
 	// Generate random nonce
 	nonce := make([]byte, types.NonceSize)
@@ -207,6 +208,7 @@ func (c *contentEncryptor) encryptChunk(plaintext []byte) ([]byte, error) {
 }
 
 // decryptChunk decrypts a single chunk.
+// Expected format: nonce(12) + ciphertext + tag(16)
 func (c *contentEncryptor) decryptChunk(chunk []byte) ([]byte, error) {
 	if len(chunk) < types.ChunkOverhead {
 		return nil, errors.New("chunk too short")
@@ -336,6 +338,8 @@ func (r *encryptingReader) Read(p []byte) (int, error) {
 }
 
 // decryptingReader wraps an io.Reader with decryption.
+// All chunks except the last are exactly encChunkSize bytes.
+// The last chunk is smaller and detected via io.ErrUnexpectedEOF.
 type decryptingReader struct {
 	source     io.Reader
 	encryptor  *contentEncryptor
@@ -363,17 +367,20 @@ func (r *decryptingReader) Read(p []byte) (int, error) {
 		r.headerDone = true
 	}
 
-	// Fill buffer if needed
 	encChunkSize := int(r.chunkSize) + types.ChunkOverhead
 
+	// Fill buffer if needed
 	for r.buffer.Len() < len(p) && !r.done {
 		// Lazy init reusable chunk buffer
-		if r.chunkBuf == nil || len(r.chunkBuf) < encChunkSize {
+		if r.chunkBuf == nil {
 			r.chunkBuf = make([]byte, encChunkSize)
 		}
+
+		// Read exactly one encrypted chunk
 		n, err := io.ReadFull(r.source, r.chunkBuf[:encChunkSize])
 
 		if n > 0 {
+			// Decrypt the chunk (full chunk or last partial chunk)
 			decrypted, decErr := r.encryptor.decryptChunk(r.chunkBuf[:n])
 			if decErr != nil {
 				r.err = decErr
@@ -383,6 +390,7 @@ func (r *decryptingReader) Read(p []byte) (int, error) {
 		}
 
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			// EOF = no more data, ErrUnexpectedEOF = last chunk was smaller than full size
 			r.done = true
 		} else if err != nil {
 			r.err = err
@@ -400,6 +408,7 @@ func (r *decryptingReader) Read(p []byte) (int, error) {
 
 // rangeDecryptingReader decrypts chunks on-the-fly for range requests.
 // It handles skipping bytes at the start and limiting total output.
+// All chunks except the last are exactly encChunkSize bytes.
 type rangeDecryptingReader struct {
 	source      io.Reader
 	encryptor   *contentEncryptor
@@ -418,7 +427,6 @@ func (r *rangeDecryptingReader) Read(p []byte) (int, error) {
 	}
 
 	// Only return EOF if we've consumed all remaining bytes
-	// Don't return EOF just because source is done - buffer may still have data
 	if r.remaining == 0 {
 		return 0, io.EOF
 	}
@@ -431,9 +439,12 @@ func (r *rangeDecryptingReader) Read(p []byte) (int, error) {
 		if r.chunkBuf == nil {
 			r.chunkBuf = make([]byte, encChunkSize)
 		}
-		n, err := io.ReadFull(r.source, r.chunkBuf)
+
+		// Read exactly one encrypted chunk
+		n, err := io.ReadFull(r.source, r.chunkBuf[:encChunkSize])
 
 		if n > 0 {
+			// Decrypt the chunk (full chunk or last partial chunk)
 			decrypted, decErr := r.encryptor.decryptChunk(r.chunkBuf[:n])
 			if decErr != nil {
 				r.err = decErr

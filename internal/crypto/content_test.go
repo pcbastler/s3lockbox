@@ -369,3 +369,124 @@ func TestConfigurableChunkSizeStreamingRoundTrip(t *testing.T) {
 		t.Error("streaming round-trip with custom chunk size failed")
 	}
 }
+
+// TestMultipartUploadDecryption simulates aligned multipart uploads where all
+// chunks except the last are full-sized. The proxy layer ensures this alignment.
+func TestMultipartUploadDecryption(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	chunkSize := 1024 // Small chunk size for easier testing
+	enc, err := NewContentEncryptorWithChunkSize(key, chunkSize)
+	if err != nil {
+		t.Fatalf("failed to create encryptor: %v", err)
+	}
+
+	// Simulate 3 parts with aligned chunk boundaries (except the last part)
+	// This is what the proxy layer produces with chunk alignment buffering
+	part1Size := chunkSize * 2       // 2 full chunks (aligned)
+	part2Size := chunkSize * 3       // 3 full chunks (aligned)
+	part3Size := chunkSize*2 + 100   // 2 full chunks + final partial chunk
+
+	// Create plaintext for each part
+	part1Plain := make([]byte, part1Size)
+	part2Plain := make([]byte, part2Size)
+	part3Plain := make([]byte, part3Size)
+	rand.Read(part1Plain)
+	rand.Read(part2Plain)
+	rand.Read(part3Plain)
+
+	// Encrypt part 1 with header
+	encReader1 := enc.EncryptReader(bytes.NewReader(part1Plain))
+	part1Enc, _ := io.ReadAll(encReader1)
+
+	// Encrypt parts 2 and 3 without header (like multipart parts 2+)
+	encReader2 := enc.EncryptReaderNoHeader(bytes.NewReader(part2Plain))
+	part2Enc, _ := io.ReadAll(encReader2)
+
+	encReader3 := enc.EncryptReaderNoHeader(bytes.NewReader(part3Plain))
+	part3Enc, _ := io.ReadAll(encReader3)
+
+	// Concatenate all parts (simulating S3 multipart completion)
+	concatenated := make([]byte, 0, len(part1Enc)+len(part2Enc)+len(part3Enc))
+	concatenated = append(concatenated, part1Enc...)
+	concatenated = append(concatenated, part2Enc...)
+	concatenated = append(concatenated, part3Enc...)
+
+	// Expected plaintext is all parts concatenated
+	expectedPlain := make([]byte, 0, part1Size+part2Size+part3Size)
+	expectedPlain = append(expectedPlain, part1Plain...)
+	expectedPlain = append(expectedPlain, part2Plain...)
+	expectedPlain = append(expectedPlain, part3Plain...)
+
+	// Decrypt the concatenated result
+	decReader := enc.DecryptReader(bytes.NewReader(concatenated))
+	decrypted, err := io.ReadAll(decReader)
+	if err != nil {
+		t.Fatalf("decryption failed: %v", err)
+	}
+
+	if !bytes.Equal(decrypted, expectedPlain) {
+		t.Errorf("multipart decryption failed: got %d bytes, want %d bytes", len(decrypted), len(expectedPlain))
+		// Find first difference
+		for i := 0; i < len(decrypted) && i < len(expectedPlain); i++ {
+			if decrypted[i] != expectedPlain[i] {
+				t.Errorf("first difference at byte %d: got %02x, want %02x", i, decrypted[i], expectedPlain[i])
+				break
+			}
+		}
+	}
+}
+
+// TestMultipartUploadSmallReads tests aligned multipart decryption with small read buffers
+// to ensure the buffering logic handles partial reads correctly.
+func TestMultipartUploadSmallReads(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	chunkSize := 512
+	enc, _ := NewContentEncryptorWithChunkSize(key, chunkSize)
+
+	// Two parts with aligned chunks (except last part)
+	part1Size := chunkSize * 2      // 2 full chunks (aligned)
+	part2Size := chunkSize + 200    // 1 full chunk + final partial
+
+	part1Plain := make([]byte, part1Size)
+	part2Plain := make([]byte, part2Size)
+	rand.Read(part1Plain)
+	rand.Read(part2Plain)
+
+	encReader1 := enc.EncryptReader(bytes.NewReader(part1Plain))
+	part1Enc, _ := io.ReadAll(encReader1)
+
+	encReader2 := enc.EncryptReaderNoHeader(bytes.NewReader(part2Plain))
+	part2Enc, _ := io.ReadAll(encReader2)
+
+	concatenated := append(part1Enc, part2Enc...)
+	expectedPlain := append(part1Plain, part2Plain...)
+
+	// Decrypt with very small read buffer (simulating slow network reads)
+	decReader := enc.DecryptReader(bytes.NewReader(concatenated))
+	var decrypted []byte
+	buf := make([]byte, 37) // Odd size to stress the buffering
+	for {
+		n, err := decReader.Read(buf)
+		if n > 0 {
+			decrypted = append(decrypted, buf[:n]...)
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read error: %v", err)
+		}
+	}
+
+	if !bytes.Equal(decrypted, expectedPlain) {
+		t.Errorf("small-read multipart decryption failed: got %d bytes, want %d bytes", len(decrypted), len(expectedPlain))
+	}
+}
