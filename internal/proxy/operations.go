@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"sync"
@@ -59,10 +60,18 @@ func (o *Operations) PutObject(ctx context.Context, bucket, key string, body io.
 
 	log.Printf("[PUT] bucket=%s path=%q size=%d -> encrypted=%q", bucket, key, size, encKey)
 
-	// Encrypt metadata (ContentType)
-	var s3Metadata map[string]string
+	// Encrypt metadata (ContentType and original size)
+	metadata := make(map[string]string)
 	if contentType != "" {
-		encMeta, err := o.metaCrypto.Encrypt(map[string]string{"ct": contentType})
+		metadata["ct"] = contentType
+	}
+	if size >= 0 {
+		metadata["sz"] = fmt.Sprintf("%d", size)
+	}
+
+	var s3Metadata map[string]string
+	if len(metadata) > 0 {
+		encMeta, err := o.metaCrypto.Encrypt(metadata)
 		if err != nil {
 			return err
 		}
@@ -96,14 +105,20 @@ func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.Read
 		return nil, nil, err
 	}
 
-	// Calculate plaintext size from encrypted size
-	plaintextSize := crypto.CalcPlaintextSize(meta.Size)
-	meta.Size = plaintextSize
+	// Decrypt metadata to restore original ContentType and Size
+	storedSize := o.decryptMetadata(meta)
+
+	// Use stored size if available, otherwise calculate from encrypted size
+	var plaintextSize int64
+	if storedSize >= 0 {
+		plaintextSize = storedSize
+	} else {
+		// Fallback for backward compatibility (objects without stored size)
+		plaintextSize = crypto.CalcPlaintextSize(meta.Size)
+		meta.Size = plaintextSize
+	}
 
 	log.Printf("[GET] bucket=%s path=%q size=%d -> encrypted=%q", bucket, key, plaintextSize, encKey)
-
-	// Decrypt metadata to restore original ContentType
-	o.decryptMetadata(meta)
 
 	// Create decrypting reader that wraps the body
 	decReader := o.contentCrypto.DecryptReader(body)
@@ -187,37 +202,49 @@ func (o *Operations) HeadObject(ctx context.Context, bucket, key string) (*types
 		return nil, err
 	}
 
-	// Correct the size (remove encryption overhead)
-	meta.Size = crypto.CalcPlaintextSize(meta.Size)
+	// Decrypt metadata to restore original ContentType and Size
+	storedSize := o.decryptMetadata(meta)
 
-	// Decrypt metadata to restore original ContentType
-	o.decryptMetadata(meta)
+	// Use stored size if available, otherwise calculate from encrypted size
+	if storedSize < 0 {
+		// Fallback for backward compatibility (objects without stored size)
+		meta.Size = crypto.CalcPlaintextSize(meta.Size)
+	}
 
 	return meta, nil
 }
 
-// decryptMetadata decrypts the encrypted metadata and restores the original ContentType.
-func (o *Operations) decryptMetadata(meta *types.ObjectMeta) {
+// decryptMetadata decrypts the encrypted metadata and restores original ContentType and Size.
+// Returns the plaintext size from metadata, or -1 if not present.
+func (o *Operations) decryptMetadata(meta *types.ObjectMeta) int64 {
 	if meta.Metadata == nil {
-		return
+		return -1
 	}
 	encMeta, ok := meta.Metadata[MetadataKey]
 	if !ok || encMeta == "" {
-		return
+		return -1
 	}
 
 	decMeta, err := o.metaCrypto.Decrypt(encMeta)
 	if err != nil {
 		// If decryption fails, keep the original (backward compatibility)
-		return
+		return -1
 	}
 
 	if ct, ok := decMeta["ct"]; ok {
 		meta.ContentType = ct
 	}
 
+	var storedSize int64 = -1
+	if sz, ok := decMeta["sz"]; ok {
+		if _, err := fmt.Sscanf(sz, "%d", &storedSize); err == nil && storedSize >= 0 {
+			meta.Size = storedSize
+		}
+	}
+
 	// Clear the encrypted metadata from the response
 	meta.Metadata = nil
+	return storedSize
 }
 
 // HeadBucket checks bucket existence.
