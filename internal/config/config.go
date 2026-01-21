@@ -22,8 +22,9 @@ type Config struct {
 
 // EncryptionConfig holds encryption-related settings.
 type EncryptionConfig struct {
-	KeyFile string `yaml:"key_file"`
-	Key     []byte `yaml:"-"` // Loaded at runtime
+	KeyFile   string `yaml:"key_file"`
+	Key       []byte `yaml:"-"`          // Loaded at runtime
+	ChunkSize int    `yaml:"chunk_size"` // Plaintext chunk size in bytes (default: 65536)
 }
 
 // BackendConfig holds S3 backend connection settings.
@@ -99,12 +100,22 @@ func (c *Config) setDefaults() {
 	if c.Backend.Region == "" {
 		c.Backend.Region = "us-east-1"
 	}
+	if c.Encryption.ChunkSize == 0 {
+		c.Encryption.ChunkSize = types.ChunkSize // Default: 64KB
+	}
 }
 
 // Validate checks configuration for completeness and correctness.
 func (c *Config) Validate() error {
 	if len(c.Encryption.Key) != types.AES256KeySize {
 		return fmt.Errorf("encryption key must be %d bytes, got %d", types.AES256KeySize, len(c.Encryption.Key))
+	}
+
+	// Validate chunk size (min 1KB, max 16MB)
+	const minChunkSize = 1024
+	const maxChunkSize = 16 * 1024 * 1024
+	if c.Encryption.ChunkSize < minChunkSize || c.Encryption.ChunkSize > maxChunkSize {
+		return fmt.Errorf("chunk_size must be between %d and %d bytes, got %d", minChunkSize, maxChunkSize, c.Encryption.ChunkSize)
 	}
 
 	if c.Backend.Endpoint == "" {

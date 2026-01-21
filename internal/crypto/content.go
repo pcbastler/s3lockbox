@@ -38,17 +38,33 @@ type ContentEncryptor interface {
 
 	// ChunkSize returns the plaintext chunk size.
 	ChunkSize() int
+
+	// CalcEncryptedSize converts plaintext size to encrypted size.
+	CalcEncryptedSize(plaintextSize int64) int64
+
+	// CalcPlaintextSize converts encrypted size to plaintext size.
+	CalcPlaintextSize(encryptedSize int64) int64
 }
 
 type contentEncryptor struct {
-	key []byte
-	gcm cipher.AEAD
+	key       []byte
+	gcm       cipher.AEAD
+	chunkSize int
 }
 
 // NewContentEncryptor creates a new content encryptor with the given 32-byte key.
+// Uses the default chunk size from types.ChunkSize.
 func NewContentEncryptor(key []byte) (ContentEncryptor, error) {
+	return NewContentEncryptorWithChunkSize(key, types.ChunkSize)
+}
+
+// NewContentEncryptorWithChunkSize creates a new content encryptor with a custom chunk size.
+func NewContentEncryptorWithChunkSize(key []byte, chunkSize int) (ContentEncryptor, error) {
 	if len(key) != types.AES256KeySize {
 		return nil, errors.New("key must be 32 bytes")
+	}
+	if chunkSize <= 0 {
+		chunkSize = types.ChunkSize
 	}
 
 	block, err := aes.NewCipher(key)
@@ -62,30 +78,41 @@ func NewContentEncryptor(key []byte) (ContentEncryptor, error) {
 	}
 
 	return &contentEncryptor{
-		key: key,
-		gcm: gcm,
+		key:       key,
+		gcm:       gcm,
+		chunkSize: chunkSize,
 	}, nil
 }
 
 // ChunkSize returns the plaintext chunk size.
 func (c *contentEncryptor) ChunkSize() int {
-	return types.ChunkSize
+	return c.chunkSize
+}
+
+// CalcEncryptedSize converts plaintext size to encrypted size.
+func (c *contentEncryptor) CalcEncryptedSize(plaintextSize int64) int64 {
+	return CalcEncryptedSizeWithChunk(plaintextSize, c.chunkSize)
+}
+
+// CalcPlaintextSize converts encrypted size to plaintext size.
+func (c *contentEncryptor) CalcPlaintextSize(encryptedSize int64) int64 {
+	return CalcPlaintextSizeWithChunk(encryptedSize, c.chunkSize)
 }
 
 // Encrypt encrypts the entire plaintext using chunk-based encryption.
 func (c *contentEncryptor) Encrypt(plaintext []byte) ([]byte, error) {
 	// Calculate output size
-	numChunks := (len(plaintext) + types.ChunkSize - 1) / types.ChunkSize
+	numChunks := (len(plaintext) + c.chunkSize - 1) / c.chunkSize
 	if numChunks == 0 {
 		numChunks = 1 // At least one chunk for empty content
 	}
-	outputSize := types.HeaderSize + numChunks*(types.ChunkSize+types.ChunkOverhead)
+	outputSize := types.HeaderSize + numChunks*(c.chunkSize+types.ChunkOverhead)
 
 	output := make([]byte, 0, outputSize)
 
 	// Write header (chunk size as uint32)
 	header := make([]byte, types.HeaderSize)
-	binary.BigEndian.PutUint32(header, uint32(types.ChunkSize))
+	binary.BigEndian.PutUint32(header, uint32(c.chunkSize))
 	output = append(output, header...)
 
 	// Handle empty content
@@ -99,8 +126,8 @@ func (c *contentEncryptor) Encrypt(plaintext []byte) ([]byte, error) {
 	}
 
 	// Encrypt chunks
-	for i := 0; i < len(plaintext); i += types.ChunkSize {
-		end := i + types.ChunkSize
+	for i := 0; i < len(plaintext); i += c.chunkSize {
+		end := i + c.chunkSize
 		if end > len(plaintext) {
 			end = len(plaintext)
 		}
@@ -121,9 +148,9 @@ func (c *contentEncryptor) Decrypt(ciphertext []byte) ([]byte, error) {
 		return nil, errors.New("ciphertext too short: missing header")
 	}
 
-	// Read header
+	// Read header - chunk size is stored in the encrypted content for backward compatibility
 	chunkSize := binary.BigEndian.Uint32(ciphertext[:types.HeaderSize])
-	if chunkSize == 0 || chunkSize > types.ChunkSize*2 {
+	if chunkSize == 0 || chunkSize > 16*1024*1024 { // Max 16MB
 		return nil, errors.New("invalid chunk size in header")
 	}
 
@@ -256,10 +283,12 @@ func (r *encryptingReader) Read(p []byte) (int, error) {
 		return 0, r.err
 	}
 
+	chunkSize := r.encryptor.chunkSize
+
 	// Write header first
 	if !r.headerDone {
 		header := make([]byte, types.HeaderSize)
-		binary.BigEndian.PutUint32(header, uint32(types.ChunkSize))
+		binary.BigEndian.PutUint32(header, uint32(chunkSize))
 		r.buffer.Write(header)
 		r.headerDone = true
 	}
@@ -268,7 +297,7 @@ func (r *encryptingReader) Read(p []byte) (int, error) {
 	for r.buffer.Len() < len(p) && !r.done {
 		// Lazy init reusable chunk buffer
 		if r.chunkBuf == nil {
-			r.chunkBuf = make([]byte, types.ChunkSize)
+			r.chunkBuf = make([]byte, chunkSize)
 		}
 		n, err := io.ReadFull(r.source, r.chunkBuf)
 
@@ -394,7 +423,7 @@ func (r *rangeDecryptingReader) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 
-	encChunkSize := types.ChunkSize + types.ChunkOverhead
+	encChunkSize := r.encryptor.chunkSize + types.ChunkOverhead
 
 	// Fill buffer if needed
 	for r.buffer.Len() < len(p) && !r.done {

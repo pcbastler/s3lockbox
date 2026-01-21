@@ -84,7 +84,7 @@ func (o *Operations) PutObject(ctx context.Context, bucket, key string, body io.
 	// Calculate encrypted size if plaintext size is known
 	var encSize int64 = -1
 	if size >= 0 {
-		encSize = crypto.CalcEncryptedSize(size)
+		encSize = o.contentCrypto.CalcEncryptedSize(size)
 	}
 
 	// Store encrypted content with generic content type
@@ -114,7 +114,7 @@ func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.Read
 		plaintextSize = storedSize
 	} else {
 		// Fallback for backward compatibility (objects without stored size)
-		plaintextSize = crypto.CalcPlaintextSize(meta.Size)
+		plaintextSize = o.contentCrypto.CalcPlaintextSize(meta.Size)
 		meta.Size = plaintextSize
 	}
 
@@ -208,7 +208,7 @@ func (o *Operations) HeadObject(ctx context.Context, bucket, key string) (*types
 	// Use stored size if available, otherwise calculate from encrypted size
 	if storedSize < 0 {
 		// Fallback for backward compatibility (objects without stored size)
-		meta.Size = crypto.CalcPlaintextSize(meta.Size)
+		meta.Size = o.contentCrypto.CalcPlaintextSize(meta.Size)
 	}
 
 	return meta, nil
@@ -290,7 +290,7 @@ func (o *Operations) ListObjects(ctx context.Context, bucket, prefix, delimiter 
 
 		decrypted.Objects = append(decrypted.Objects, types.S3Object{
 			Key:          decKey,
-			Size:         crypto.CalcPlaintextSize(obj.Size),
+			Size:         o.contentCrypto.CalcPlaintextSize(obj.Size),
 			LastModified: obj.LastModified,
 			ETag:         obj.ETag,
 		})
@@ -373,10 +373,10 @@ func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID strin
 	var encSize int64 = -1
 	if size >= 0 {
 		if partNum == 1 {
-			encSize = crypto.CalcEncryptedSize(size)
+			encSize = o.contentCrypto.CalcEncryptedSize(size)
 		} else {
 			// Parts 2+ don't have header, so subtract header size
-			encSize = crypto.CalcEncryptedSize(size) - int64(types.HeaderSize)
+			encSize = o.contentCrypto.CalcEncryptedSize(size) - int64(types.HeaderSize)
 		}
 	}
 

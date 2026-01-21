@@ -42,6 +42,7 @@ func main() {
 	log.Printf("Starting S3 Lockbox (commit=%s)", commit)
 	log.Printf("Listen: %s", cfg.Listen)
 	log.Printf("Backend: %s", cfg.Backend.Endpoint)
+	log.Printf("Chunk size: %d bytes", cfg.Encryption.ChunkSize)
 
 	ctx := context.Background()
 
@@ -57,7 +58,7 @@ func main() {
 		log.Fatalf("Failed to create path encryptor: %v", err)
 	}
 
-	contentCrypto, err := crypto.NewContentEncryptor(cfg.Encryption.Key)
+	contentCrypto, err := crypto.NewContentEncryptorWithChunkSize(cfg.Encryption.Key, cfg.Encryption.ChunkSize)
 	if err != nil {
 		log.Fatalf("Failed to create content encryptor: %v", err)
 	}

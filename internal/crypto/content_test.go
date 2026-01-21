@@ -266,3 +266,106 @@ func BenchmarkContentDecrypt(b *testing.B) {
 		})
 	}
 }
+
+func TestConfigurableChunkSize(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	// Test with different chunk sizes
+	chunkSizes := []int{1024, 4096, 32768, 128 * 1024, 512 * 1024}
+
+	for _, chunkSize := range chunkSizes {
+		t.Run("", func(t *testing.T) {
+			enc, err := NewContentEncryptorWithChunkSize(key, chunkSize)
+			if err != nil {
+				t.Fatalf("failed to create encryptor with chunk size %d: %v", chunkSize, err)
+			}
+
+			// Verify chunk size is set correctly
+			if enc.ChunkSize() != chunkSize {
+				t.Errorf("ChunkSize() = %d, want %d", enc.ChunkSize(), chunkSize)
+			}
+
+			// Test encryption/decryption with data spanning multiple chunks
+			dataSize := chunkSize*3 + 500
+			plaintext := make([]byte, dataSize)
+			rand.Read(plaintext)
+
+			encrypted, err := enc.Encrypt(plaintext)
+			if err != nil {
+				t.Fatalf("encrypt error: %v", err)
+			}
+
+			// Verify encrypted size matches expected
+			expectedSize := enc.CalcEncryptedSize(int64(dataSize))
+			if int64(len(encrypted)) != expectedSize {
+				t.Errorf("encrypted size = %d, want %d", len(encrypted), expectedSize)
+			}
+
+			decrypted, err := enc.Decrypt(encrypted)
+			if err != nil {
+				t.Fatalf("decrypt error: %v", err)
+			}
+
+			if !bytes.Equal(decrypted, plaintext) {
+				t.Error("round-trip failed")
+			}
+		})
+	}
+}
+
+func TestCrossChunkSizeDecryption(t *testing.T) {
+	// Test that files encrypted with one chunk size can be decrypted
+	// by an encryptor configured with a different chunk size
+	// (because the chunk size is stored in the header)
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	// Encrypt with 1KB chunks
+	enc1KB, _ := NewContentEncryptorWithChunkSize(key, 1024)
+	plaintext := make([]byte, 5000) // Spans 5 chunks at 1KB
+	rand.Read(plaintext)
+
+	encrypted, _ := enc1KB.Encrypt(plaintext)
+
+	// Decrypt with default 64KB chunk encryptor
+	enc64KB, _ := NewContentEncryptor(key)
+	decrypted, err := enc64KB.Decrypt(encrypted)
+	if err != nil {
+		t.Fatalf("cross-chunk-size decryption failed: %v", err)
+	}
+
+	if !bytes.Equal(decrypted, plaintext) {
+		t.Error("cross-chunk-size round-trip failed")
+	}
+}
+
+func TestConfigurableChunkSizeStreamingRoundTrip(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	chunkSize := 8192 // 8KB chunks
+	enc, _ := NewContentEncryptorWithChunkSize(key, chunkSize)
+
+	// Test with data spanning multiple chunks
+	plaintext := make([]byte, chunkSize*3+500)
+	rand.Read(plaintext)
+
+	// Encrypt via streaming
+	encReader := enc.EncryptReader(bytes.NewReader(plaintext))
+	encrypted, _ := io.ReadAll(encReader)
+
+	// Decrypt via streaming
+	decReader := enc.DecryptReader(bytes.NewReader(encrypted))
+	decrypted, _ := io.ReadAll(decReader)
+
+	if !bytes.Equal(decrypted, plaintext) {
+		t.Error("streaming round-trip with custom chunk size failed")
+	}
+}

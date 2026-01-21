@@ -28,6 +28,21 @@ encryption:
   # - Use different keys for different environments
   key_file: "/etc/s3lockbox/master.key"
 
+  # Plaintext chunk size in bytes for encryption (default: 65536 = 64KB)
+  # Each chunk is encrypted independently with its own nonce.
+  #
+  # Trade-offs:
+  # - Smaller chunks: Better for random access/range requests, more overhead
+  # - Larger chunks: Less overhead, but range requests fetch more data
+  #
+  # The chunk size is stored in the encrypted file header, so existing files
+  # remain readable even if you change this setting.
+  #
+  # Valid range: 1024 (1KB) to 16777216 (16MB)
+  # Recommended values: 65536 (64KB), 262144 (256KB), 524288 (512KB), 1048576 (1MB)
+  #
+  # chunk_size: 65536
+
 # =============================================================================
 # S3 Backend Settings
 # =============================================================================
