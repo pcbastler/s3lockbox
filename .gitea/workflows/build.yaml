@@ -44,7 +44,7 @@ jobs:
       - name: Login to Container Registry
         uses: docker/login-action@v3
         with:
-          registry: ${{ secrets.REGISTRY }}
+          registry: git.apps.pcbastler.de
           username: ${{ secrets.REGISTRY_USERNAME }}
           password: ${{ secrets.REGISTRY_PASSWORD }}
 
@@ -58,6 +58,6 @@ jobs:
           context: .
           push: true
           tags: |
-            ${{ secrets.REGISTRY }}/things/s3lockbox:${{ steps.sha.outputs.short }}
-            ${{ secrets.REGISTRY }}/things/s3lockbox:${{ github.ref_name }}
-            ${{ secrets.REGISTRY }}/things/s3lockbox:latest
+            git.apps.pcbastler.de/things/s3lockbox:${{ steps.sha.outputs.short }}
+            git.apps.pcbastler.de/things/s3lockbox:${{ github.ref_name }}
+            git.apps.pcbastler.de/things/s3lockbox:latest
