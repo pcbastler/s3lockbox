@@ -23,6 +23,10 @@ type ContentEncryptor interface {
 	// EncryptReader returns a reader that encrypts on-the-fly.
 	EncryptReader(r io.Reader) io.Reader
 
+	// EncryptReaderNoHeader returns a reader that encrypts on-the-fly without
+	// writing the 4-byte header. Used for multipart upload parts 2+.
+	EncryptReaderNoHeader(r io.Reader) io.Reader
+
 	// DecryptReader returns a reader that decrypts on-the-fly.
 	DecryptReader(r io.Reader) io.Reader
 
@@ -198,6 +202,17 @@ func (c *contentEncryptor) EncryptReader(r io.Reader) io.Reader {
 		source:    r,
 		encryptor: c,
 		buffer:    new(bytes.Buffer),
+	}
+}
+
+// EncryptReaderNoHeader returns a reader that encrypts on-the-fly without the header.
+// Used for multipart upload parts 2+ where only the first part should have the header.
+func (c *contentEncryptor) EncryptReaderNoHeader(r io.Reader) io.Reader {
+	return &encryptingReader{
+		source:     r,
+		encryptor:  c,
+		buffer:     new(bytes.Buffer),
+		headerDone: true, // Skip header writing
 	}
 }
 

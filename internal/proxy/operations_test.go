@@ -658,7 +658,7 @@ func TestMultipartUpload(t *testing.T) {
 		t.Fatal("uploadID should not be empty")
 	}
 
-	// Upload parts
+	// Upload parts - each part is larger than one chunk to test proper handling
 	part1 := bytes.Repeat([]byte("1"), types.ChunkSize)
 	part2 := bytes.Repeat([]byte("2"), types.ChunkSize)
 	part3 := bytes.Repeat([]byte("3"), 500)
@@ -690,9 +690,143 @@ func TestMultipartUpload(t *testing.T) {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
-	// Note: The mock backend assembles parts differently than a real multipart upload
-	// In reality, each part would be a separate encrypted blob
-	// For this test, we just verify the API works
+	// Verify the assembled content can be decrypted correctly
+	reader, meta, err := ops.GetObject(ctx, "testbucket", "/multipart.bin")
+	if err != nil {
+		t.Fatalf("GetObject after multipart upload failed: %v", err)
+	}
+	defer reader.Close()
+
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	// Expected content is all parts concatenated
+	expected := append(append(part1, part2...), part3...)
+
+	if len(got) != len(expected) {
+		t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), len(expected))
+	}
+
+	if !bytes.Equal(got, expected) {
+		for i := 0; i < len(expected) && i < len(got); i++ {
+			if got[i] != expected[i] {
+				t.Errorf("data mismatch at byte %d: got 0x%02x, want 0x%02x", i, got[i], expected[i])
+				break
+			}
+		}
+	}
+
+	if meta.ContentType != "application/octet-stream" {
+		t.Errorf("ContentType = %q, want %q", meta.ContentType, "application/octet-stream")
+	}
+}
+
+func TestMultipartUploadLarge(t *testing.T) {
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Simulate a larger multipart upload like Nextcloud would do
+	// Each part is multiple chunks (simulating 5MB parts)
+	partSize := types.ChunkSize * 5 // 320KB per part (5 chunks)
+	numParts := 4
+
+	// Create original content
+	originalContent := make([]byte, partSize*numParts+12345) // Extra bytes in last part
+	for i := range originalContent {
+		originalContent[i] = byte((i * 7) % 256)
+	}
+
+	// Create multipart upload
+	uploadID, err := ops.CreateMultipartUpload(ctx, "testbucket", "/large-multipart.bin", "video/mp4")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum := 1; partNum <= numParts+1; partNum++ {
+		end := offset + partSize
+		if end > len(originalContent) {
+			end = len(originalContent)
+		}
+		if offset >= end {
+			break
+		}
+
+		partData := originalContent[offset:end]
+		etag, err := ops.UploadPart(ctx, "testbucket", "/large-multipart.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum, err)
+		}
+
+		completedParts = append(completedParts, types.CompletedPart{
+			PartNumber: partNum,
+			ETag:       etag,
+		})
+		offset = end
+	}
+
+	// Complete upload
+	err = ops.CompleteMultipartUpload(ctx, "testbucket", "/large-multipart.bin", uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify complete content via GetObject
+	reader, meta, err := ops.GetObject(ctx, "testbucket", "/large-multipart.bin")
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+
+	got, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	if len(got) != len(originalContent) {
+		t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), len(originalContent))
+	}
+
+	if !bytes.Equal(got, originalContent) {
+		for i := 0; i < len(originalContent) && i < len(got); i++ {
+			if got[i] != originalContent[i] {
+				t.Errorf("data mismatch at byte %d (chunk %d, offset %d): got 0x%02x, want 0x%02x",
+					i, i/types.ChunkSize, i%types.ChunkSize, got[i], originalContent[i])
+				break
+			}
+		}
+	}
+
+	if meta.ContentType != "video/mp4" {
+		t.Errorf("ContentType = %q, want %q", meta.ContentType, "video/mp4")
+	}
+
+	// Also test range requests on the multipart-uploaded file
+	start := int64(partSize + 1000)    // Middle of second part
+	end := int64(partSize*2 + 5000)    // Into third part
+	rangeReader, length, err := ops.GetObjectRange(ctx, "testbucket", "/large-multipart.bin", start, end)
+	if err != nil {
+		t.Fatalf("GetObjectRange failed: %v", err)
+	}
+
+	rangeGot, err := io.ReadAll(rangeReader)
+	rangeReader.Close()
+	if err != nil {
+		t.Fatalf("ReadAll range failed: %v", err)
+	}
+
+	expectedRange := originalContent[start : end+1]
+	if length != int64(len(expectedRange)) {
+		t.Errorf("range length mismatch: got %d, want %d", length, len(expectedRange))
+	}
+
+	if !bytes.Equal(rangeGot, expectedRange) {
+		t.Errorf("range content mismatch: got %d bytes, want %d bytes", len(rangeGot), len(expectedRange))
+	}
 }
 
 func TestAbortMultipartUpload(t *testing.T) {

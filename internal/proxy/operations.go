@@ -341,6 +341,7 @@ func (o *Operations) CreateMultipartUpload(ctx context.Context, bucket, key, con
 }
 
 // UploadPart uploads an encrypted part using streaming.
+// Part 1 includes the encryption header, parts 2+ do not.
 func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error) {
 	// Get encrypted key
 	o.uploadsMu.RLock()
@@ -360,12 +361,23 @@ func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID strin
 	}
 
 	// Create encrypting reader for streaming
-	encReader := o.contentCrypto.EncryptReader(body)
+	// Part 1 gets the header, subsequent parts don't (S3 concatenates parts)
+	var encReader io.Reader
+	if partNum == 1 {
+		encReader = o.contentCrypto.EncryptReader(body)
+	} else {
+		encReader = o.contentCrypto.EncryptReaderNoHeader(body)
+	}
 
 	// Calculate encrypted size if plaintext size is known
 	var encSize int64 = -1
 	if size >= 0 {
-		encSize = crypto.CalcEncryptedSize(size)
+		if partNum == 1 {
+			encSize = crypto.CalcEncryptedSize(size)
+		} else {
+			// Parts 2+ don't have header, so subtract header size
+			encSize = crypto.CalcEncryptedSize(size) - int64(types.HeaderSize)
+		}
 	}
 
 	return o.backend.UploadPart(ctx, bucket, encKey, uploadID, partNum, encReader, encSize)
