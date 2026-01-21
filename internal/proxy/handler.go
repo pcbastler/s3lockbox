@@ -21,6 +21,27 @@ type Handler struct {
 	presign PresignService
 }
 
+// normalizeKey cleans up and validates an object key.
+// Returns empty string for invalid keys.
+func normalizeKey(key string) string {
+	// Add leading slash if missing
+	if key == "" {
+		return ""
+	}
+	if !strings.HasPrefix(key, "/") {
+		key = "/" + key
+	}
+	// Remove duplicate slashes
+	for strings.Contains(key, "//") {
+		key = strings.ReplaceAll(key, "//", "/")
+	}
+	// Don't allow root-only path
+	if key == "/" {
+		return ""
+	}
+	return key
+}
+
 // NewHandler creates the HTTP handler.
 func NewHandler(ops *Operations, presign PresignService) *Handler {
 	return &Handler{
@@ -141,8 +162,13 @@ func (h *Handler) handlePutOrMultipart(w http.ResponseWriter, r *http.Request) {
 // handlePutObject handles PUT /{bucket}/{key}
 func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
 	contentType := r.Header.Get("Content-Type")
+
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
 
 	if err := h.ops.PutObject(r.Context(), bucket, key, r.Body, r.ContentLength, contentType); err != nil {
 		h.writeError(w, err)
@@ -170,11 +196,16 @@ func (h *Handler) handleGetObject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
 	h.doGetObject(w, r, bucket, key)
 }
 
 func (h *Handler) doGetObject(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
+
 	// Check for range request
 	rangeHeader := r.Header.Get("Range")
 	if rangeHeader != "" {
@@ -250,7 +281,12 @@ func (h *Handler) handleDeleteOrAbortMultipart(w http.ResponseWriter, r *http.Re
 // handleDeleteObject handles DELETE /{bucket}/{key}
 func (h *Handler) handleDeleteObject(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
+
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
 
 	if err := h.ops.DeleteObject(r.Context(), bucket, key); err != nil {
 		h.writeError(w, err)
@@ -263,7 +299,12 @@ func (h *Handler) handleDeleteObject(w http.ResponseWriter, r *http.Request) {
 // handleHeadObject handles HEAD /{bucket}/{key}
 func (h *Handler) handleHeadObject(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
+
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
 
 	meta, err := h.ops.HeadObject(r.Context(), bucket, key)
 	if err != nil {
@@ -307,8 +348,13 @@ func (h *Handler) handlePostObject(w http.ResponseWriter, r *http.Request) {
 // handleCreateMultipart handles POST /{bucket}/{key}?uploads
 func (h *Handler) handleCreateMultipart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
 	contentType := r.Header.Get("Content-Type")
+
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
 
 	uploadID, err := h.ops.CreateMultipartUpload(r.Context(), bucket, key, contentType)
 	if err != nil {
@@ -336,8 +382,13 @@ func (h *Handler) handleCreateMultipart(w http.ResponseWriter, r *http.Request) 
 // handleUploadPart handles PUT /{bucket}/{key}?uploadId=X&partNumber=N
 func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
 	query := r.URL.Query()
+
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
 
 	uploadID := query.Get("uploadId")
 	partNumStr := query.Get("partNumber")
@@ -361,8 +412,13 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 // handleCompleteMultipart handles POST /{bucket}/{key}?uploadId=X
 func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
 	uploadID := r.URL.Query().Get("uploadId")
+
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
 
 	// Parse request body
 	type Part struct {
@@ -412,8 +468,13 @@ func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request
 // handleAbortMultipart handles DELETE /{bucket}/{key}?uploadId=X
 func (h *Handler) handleAbortMultipart(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
-	key := "/" + chi.URLParam(r, "key")
+	key := normalizeKey(chi.URLParam(r, "key"))
 	uploadID := r.URL.Query().Get("uploadId")
+
+	if key == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
 
 	if err := h.ops.AbortMultipartUpload(r.Context(), bucket, key, uploadID); err != nil {
 		h.writeError(w, err)
