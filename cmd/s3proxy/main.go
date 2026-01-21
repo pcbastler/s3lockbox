@@ -62,8 +62,13 @@ func main() {
 		log.Fatalf("Failed to create content encryptor: %v", err)
 	}
 
+	metaCrypto, err := crypto.NewMetadataEncryptor(cfg.Encryption.Key)
+	if err != nil {
+		log.Fatalf("Failed to create metadata encryptor: %v", err)
+	}
+
 	// Create operations layer
-	ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto)
+	ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)
 
 	// Create presign service (optional)
 	var presign proxy.PresignService

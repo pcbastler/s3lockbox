@@ -19,7 +19,7 @@ import (
 // S3Backend abstracts S3 operations.
 type S3Backend interface {
 	// Object operations
-	PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string) error
+	PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string, metadata map[string]string) error
 	GetObject(ctx context.Context, bucket, key string) (io.ReadCloser, *types.ObjectMeta, error)
 	GetObjectRange(ctx context.Context, bucket, key string, start, end int64) (io.ReadCloser, error)
 	DeleteObject(ctx context.Context, bucket, key string) error
@@ -32,7 +32,7 @@ type S3Backend interface {
 	ListObjects(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error)
 
 	// Multipart
-	CreateMultipartUpload(ctx context.Context, bucket, key, contentType string) (string, error)
+	CreateMultipartUpload(ctx context.Context, bucket, key, contentType string, metadata map[string]string) (string, error)
 	UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error)
 	CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error
 	AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error
@@ -72,7 +72,7 @@ func NewS3Backend(ctx context.Context, cfg *config.BackendConfig) (S3Backend, er
 }
 
 // PutObject uploads an object to S3.
-func (b *s3Backend) PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string) error {
+func (b *s3Backend) PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string, metadata map[string]string) error {
 	input := &s3.PutObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
@@ -84,6 +84,9 @@ func (b *s3Backend) PutObject(ctx context.Context, bucket, key string, body io.R
 	}
 	if contentType != "" {
 		input.ContentType = aws.String(contentType)
+	}
+	if len(metadata) > 0 {
+		input.Metadata = metadata
 	}
 
 	_, err := b.client.PutObject(ctx, input)
@@ -109,6 +112,9 @@ func (b *s3Backend) GetObject(ctx context.Context, bucket, key string) (io.ReadC
 	}
 	if output.LastModified != nil {
 		meta.LastModified = *output.LastModified
+	}
+	if len(output.Metadata) > 0 {
+		meta.Metadata = output.Metadata
 	}
 
 	return output.Body, meta, nil
@@ -158,6 +164,9 @@ func (b *s3Backend) HeadObject(ctx context.Context, bucket, key string) (*types.
 	}
 	if output.LastModified != nil {
 		meta.LastModified = *output.LastModified
+	}
+	if len(output.Metadata) > 0 {
+		meta.Metadata = output.Metadata
 	}
 
 	return meta, nil
@@ -225,7 +234,7 @@ func (b *s3Backend) ListObjects(ctx context.Context, bucket, prefix, delimiter s
 }
 
 // CreateMultipartUpload initiates a multipart upload.
-func (b *s3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, contentType string) (string, error) {
+func (b *s3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, contentType string, metadata map[string]string) (string, error) {
 	input := &s3.CreateMultipartUploadInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
@@ -233,6 +242,9 @@ func (b *s3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, cont
 
 	if contentType != "" {
 		input.ContentType = aws.String(contentType)
+	}
+	if len(metadata) > 0 {
+		input.Metadata = metadata
 	}
 
 	output, err := b.client.CreateMultipartUpload(ctx, input)

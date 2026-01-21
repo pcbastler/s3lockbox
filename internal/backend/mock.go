@@ -22,6 +22,7 @@ type MockS3Backend struct {
 type mockObject struct {
 	data        []byte
 	contentType string
+	metadata    map[string]string
 	lastMod     time.Time
 }
 
@@ -29,6 +30,7 @@ type mockUpload struct {
 	bucket      string
 	key         string
 	contentType string
+	metadata    map[string]string
 	parts       map[int][]byte
 }
 
@@ -50,7 +52,7 @@ func (m *MockS3Backend) CreateBucket(bucket string) {
 }
 
 // PutObject stores an object.
-func (m *MockS3Backend) PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string) error {
+func (m *MockS3Backend) PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string, metadata map[string]string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -66,6 +68,7 @@ func (m *MockS3Backend) PutObject(ctx context.Context, bucket, key string, body 
 	m.buckets[bucket][key] = &mockObject{
 		data:        data,
 		contentType: contentType,
+		metadata:    metadata,
 		lastMod:     time.Now(),
 	}
 
@@ -91,6 +94,7 @@ func (m *MockS3Backend) GetObject(ctx context.Context, bucket, key string) (io.R
 		ContentType:  obj.contentType,
 		LastModified: obj.lastMod,
 		ETag:         "\"mock-etag\"",
+		Metadata:     obj.metadata,
 	}
 
 	return io.NopCloser(bytes.NewReader(obj.data)), meta, nil
@@ -155,6 +159,7 @@ func (m *MockS3Backend) HeadObject(ctx context.Context, bucket, key string) (*ty
 		ContentType:  obj.contentType,
 		LastModified: obj.lastMod,
 		ETag:         "\"mock-etag\"",
+		Metadata:     obj.metadata,
 	}, nil
 }
 
@@ -226,7 +231,7 @@ func (m *MockS3Backend) ListObjects(ctx context.Context, bucket, prefix, delimit
 }
 
 // CreateMultipartUpload initiates a multipart upload.
-func (m *MockS3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, contentType string) (string, error) {
+func (m *MockS3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, contentType string, metadata map[string]string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -239,6 +244,7 @@ func (m *MockS3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, 
 		bucket:      bucket,
 		key:         key,
 		contentType: contentType,
+		metadata:    metadata,
 		parts:       make(map[int][]byte),
 	}
 
@@ -291,6 +297,7 @@ func (m *MockS3Backend) CompleteMultipartUpload(ctx context.Context, bucket, key
 	m.buckets[bucket][key] = &mockObject{
 		data:        data,
 		contentType: upload.contentType,
+		metadata:    upload.metadata,
 		lastMod:     time.Now(),
 	}
 

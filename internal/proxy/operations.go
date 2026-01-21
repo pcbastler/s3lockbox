@@ -11,16 +11,25 @@ import (
 	"s3lockbox/internal/types"
 )
 
+// MetadataKey is the S3 custom metadata key for encrypted metadata.
+const MetadataKey = "enc-meta"
+
 // Operations provides encrypted S3 operations.
 type Operations struct {
 	backend       backend.S3Backend
 	pathCrypto    crypto.PathEncryptor
 	contentCrypto crypto.ContentEncryptor
+	metaCrypto    crypto.MetadataEncryptor
 	rangeCalc     *crypto.RangeCalculator
 
-	// Upload tracking for encrypted keys
+	// Upload tracking for encrypted keys and metadata
 	uploadsMu sync.RWMutex
-	uploads   map[string]string // uploadID -> encrypted key
+	uploads   map[string]*uploadInfo // uploadID -> upload info
+}
+
+type uploadInfo struct {
+	encKey   string
+	metadata map[string]string
 }
 
 // NewOperations creates the operations handler.
@@ -28,13 +37,15 @@ func NewOperations(
 	backend backend.S3Backend,
 	pathCrypto crypto.PathEncryptor,
 	contentCrypto crypto.ContentEncryptor,
+	metaCrypto crypto.MetadataEncryptor,
 ) *Operations {
 	return &Operations{
 		backend:       backend,
 		pathCrypto:    pathCrypto,
 		contentCrypto: contentCrypto,
+		metaCrypto:    metaCrypto,
 		rangeCalc:     crypto.NewRangeCalculator(contentCrypto.ChunkSize()),
-		uploads:       make(map[string]string),
+		uploads:       make(map[string]*uploadInfo),
 	}
 }
 
@@ -48,6 +59,16 @@ func (o *Operations) PutObject(ctx context.Context, bucket, key string, body io.
 
 	log.Printf("[PUT] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
 
+	// Encrypt metadata (ContentType)
+	var s3Metadata map[string]string
+	if contentType != "" {
+		encMeta, err := o.metaCrypto.Encrypt(map[string]string{"ct": contentType})
+		if err != nil {
+			return err
+		}
+		s3Metadata = map[string]string{MetadataKey: encMeta}
+	}
+
 	// Create encrypting reader for streaming
 	encReader := o.contentCrypto.EncryptReader(body)
 
@@ -57,8 +78,8 @@ func (o *Operations) PutObject(ctx context.Context, bucket, key string, body io.
 		encSize = crypto.CalcEncryptedSize(size)
 	}
 
-	// Store encrypted content (streams directly to backend)
-	return o.backend.PutObject(ctx, bucket, encKey, encReader, encSize, contentType)
+	// Store encrypted content with generic content type
+	return o.backend.PutObject(ctx, bucket, encKey, encReader, encSize, "application/octet-stream", s3Metadata)
 }
 
 // GetObject retrieves and decrypts an object using streaming.
@@ -80,6 +101,9 @@ func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.Read
 	// Calculate plaintext size from encrypted size
 	plaintextSize := crypto.CalcPlaintextSize(meta.Size)
 	meta.Size = plaintextSize
+
+	// Decrypt metadata to restore original ContentType
+	o.decryptMetadata(meta)
 
 	// Create decrypting reader that wraps the body
 	decReader := o.contentCrypto.DecryptReader(body)
@@ -164,7 +188,34 @@ func (o *Operations) HeadObject(ctx context.Context, bucket, key string) (*types
 	// Correct the size (remove encryption overhead)
 	meta.Size = crypto.CalcPlaintextSize(meta.Size)
 
+	// Decrypt metadata to restore original ContentType
+	o.decryptMetadata(meta)
+
 	return meta, nil
+}
+
+// decryptMetadata decrypts the encrypted metadata and restores the original ContentType.
+func (o *Operations) decryptMetadata(meta *types.ObjectMeta) {
+	if meta.Metadata == nil {
+		return
+	}
+	encMeta, ok := meta.Metadata[MetadataKey]
+	if !ok || encMeta == "" {
+		return
+	}
+
+	decMeta, err := o.metaCrypto.Decrypt(encMeta)
+	if err != nil {
+		// If decryption fails, keep the original (backward compatibility)
+		return
+	}
+
+	if ct, ok := decMeta["ct"]; ok {
+		meta.ContentType = ct
+	}
+
+	// Clear the encrypted metadata from the response
+	meta.Metadata = nil
 }
 
 // HeadBucket checks bucket existence.
@@ -234,14 +285,27 @@ func (o *Operations) CreateMultipartUpload(ctx context.Context, bucket, key, con
 		return "", err
 	}
 
-	uploadID, err := o.backend.CreateMultipartUpload(ctx, bucket, encKey, contentType)
+	// Encrypt metadata (ContentType)
+	var s3Metadata map[string]string
+	if contentType != "" {
+		encMeta, err := o.metaCrypto.Encrypt(map[string]string{"ct": contentType})
+		if err != nil {
+			return "", err
+		}
+		s3Metadata = map[string]string{MetadataKey: encMeta}
+	}
+
+	uploadID, err := o.backend.CreateMultipartUpload(ctx, bucket, encKey, "application/octet-stream", s3Metadata)
 	if err != nil {
 		return "", err
 	}
 
-	// Track the encrypted key for this upload
+	// Track the encrypted key and metadata for this upload
 	o.uploadsMu.Lock()
-	o.uploads[uploadID] = encKey
+	o.uploads[uploadID] = &uploadInfo{
+		encKey:   encKey,
+		metadata: s3Metadata,
+	}
 	o.uploadsMu.Unlock()
 
 	return uploadID, nil
@@ -251,10 +315,13 @@ func (o *Operations) CreateMultipartUpload(ctx context.Context, bucket, key, con
 func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error) {
 	// Get encrypted key
 	o.uploadsMu.RLock()
-	encKey, ok := o.uploads[uploadID]
+	info, ok := o.uploads[uploadID]
 	o.uploadsMu.RUnlock()
 
-	if !ok {
+	var encKey string
+	if ok {
+		encKey = info.encKey
+	} else {
 		// Fallback: encrypt the key
 		var err error
 		encKey, err = o.pathCrypto.Encrypt(key)
@@ -279,13 +346,16 @@ func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID strin
 func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error {
 	// Get encrypted key
 	o.uploadsMu.Lock()
-	encKey, ok := o.uploads[uploadID]
+	info, ok := o.uploads[uploadID]
 	if ok {
 		delete(o.uploads, uploadID)
 	}
 	o.uploadsMu.Unlock()
 
-	if !ok {
+	var encKey string
+	if ok {
+		encKey = info.encKey
+	} else {
 		var err error
 		encKey, err = o.pathCrypto.Encrypt(key)
 		if err != nil {
@@ -300,13 +370,16 @@ func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, u
 func (o *Operations) AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error {
 	// Get encrypted key
 	o.uploadsMu.Lock()
-	encKey, ok := o.uploads[uploadID]
+	info, ok := o.uploads[uploadID]
 	if ok {
 		delete(o.uploads, uploadID)
 	}
 	o.uploadsMu.Unlock()
 
-	if !ok {
+	var encKey string
+	if ok {
+		encKey = info.encKey
+	} else {
 		var err error
 		encKey, err = o.pathCrypto.Encrypt(key)
 		if err != nil {

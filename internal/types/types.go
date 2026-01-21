@@ -55,6 +55,7 @@ type ObjectMeta struct {
 	ContentType  string
 	ETag         string
 	LastModified time.Time
+	Metadata     map[string]string // Custom metadata from x-amz-meta-* headers
 }
 
 // CompletedPart represents a completed multipart upload part.

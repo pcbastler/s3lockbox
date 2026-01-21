@@ -29,10 +29,15 @@ func newTestOperations(t *testing.T) (*Operations, *backend.MockS3Backend) {
 		t.Fatalf("failed to create content encryptor: %v", err)
 	}
 
+	metaCrypto, err := crypto.NewMetadataEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create metadata encryptor: %v", err)
+	}
+
 	mockBackend := backend.NewMockS3Backend()
 	mockBackend.CreateBucket("testbucket")
 
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto)
+	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
 	return ops, mockBackend
 }
 
@@ -537,13 +542,231 @@ func TestOperationsWithUnicode(t *testing.T) {
 	}
 }
 
+func TestMetadataEncryption(t *testing.T) {
+	ops, mockBackend := newTestOperations(t)
+	ctx := context.Background()
+
+	tests := []struct {
+		name        string
+		key         string
+		contentType string
+	}{
+		{"image/jpeg", "/photo.jpg", "image/jpeg"},
+		{"text/html", "/page.html", "text/html; charset=utf-8"},
+		{"application/json", "/data.json", "application/json"},
+		{"video/mp4", "/video.mp4", "video/mp4"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			content := []byte("test content")
+			err := ops.PutObject(ctx, "testbucket", tt.key, bytes.NewReader(content), int64(len(content)), tt.contentType)
+			if err != nil {
+				t.Fatalf("PutObject failed: %v", err)
+			}
+
+			// Verify raw storage has generic content type
+			result, _ := mockBackend.ListObjects(ctx, "testbucket", "", "", 100, "")
+			for _, obj := range result.Objects {
+				rawData, ok := mockBackend.GetRawObject("testbucket", obj.Key)
+				if !ok {
+					continue
+				}
+				if len(rawData) > 0 {
+					// Found our object, now check metadata via direct backend access
+					_, meta, err := mockBackend.GetObject(ctx, "testbucket", obj.Key)
+					if err != nil {
+						continue
+					}
+					// Raw backend should show application/octet-stream
+					if meta.ContentType != "application/octet-stream" {
+						t.Errorf("raw backend ContentType = %q, want %q", meta.ContentType, "application/octet-stream")
+					}
+					// Should have encrypted metadata
+					if meta.Metadata == nil {
+						t.Error("raw backend should have encrypted metadata")
+					} else if _, ok := meta.Metadata[MetadataKey]; !ok {
+						t.Errorf("raw backend metadata should have %q key", MetadataKey)
+					}
+				}
+			}
+
+			// GetObject should return original ContentType
+			reader, meta, err := ops.GetObject(ctx, "testbucket", tt.key)
+			if err != nil {
+				t.Fatalf("GetObject failed: %v", err)
+			}
+			reader.Close()
+
+			if meta.ContentType != tt.contentType {
+				t.Errorf("GetObject ContentType = %q, want %q", meta.ContentType, tt.contentType)
+			}
+
+			// HeadObject should also return original ContentType
+			headMeta, err := ops.HeadObject(ctx, "testbucket", tt.key)
+			if err != nil {
+				t.Fatalf("HeadObject failed: %v", err)
+			}
+
+			if headMeta.ContentType != tt.contentType {
+				t.Errorf("HeadObject ContentType = %q, want %q", headMeta.ContentType, tt.contentType)
+			}
+		})
+	}
+}
+
+func TestMetadataEncryptionMultipart(t *testing.T) {
+	ops, mockBackend := newTestOperations(t)
+	ctx := context.Background()
+
+	originalContentType := "video/mp4"
+
+	// Create multipart upload with specific content type
+	uploadID, err := ops.CreateMultipartUpload(ctx, "testbucket", "/bigvideo.mp4", originalContentType)
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	part1 := bytes.Repeat([]byte("1"), types.ChunkSize)
+	part2 := bytes.Repeat([]byte("2"), 500)
+
+	etag1, err := ops.UploadPart(ctx, "testbucket", "/bigvideo.mp4", uploadID, 1, bytes.NewReader(part1), int64(len(part1)))
+	if err != nil {
+		t.Fatalf("UploadPart 1 failed: %v", err)
+	}
+
+	etag2, err := ops.UploadPart(ctx, "testbucket", "/bigvideo.mp4", uploadID, 2, bytes.NewReader(part2), int64(len(part2)))
+	if err != nil {
+		t.Fatalf("UploadPart 2 failed: %v", err)
+	}
+
+	// Complete upload
+	parts := []types.CompletedPart{
+		{PartNumber: 1, ETag: etag1},
+		{PartNumber: 2, ETag: etag2},
+	}
+
+	err = ops.CompleteMultipartUpload(ctx, "testbucket", "/bigvideo.mp4", uploadID, parts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify raw storage has generic content type and encrypted metadata
+	result, _ := mockBackend.ListObjects(ctx, "testbucket", "", "", 100, "")
+	foundObject := false
+	for _, obj := range result.Objects {
+		_, meta, err := mockBackend.GetObject(ctx, "testbucket", obj.Key)
+		if err != nil {
+			continue
+		}
+		foundObject = true
+
+		// Raw backend should show application/octet-stream
+		if meta.ContentType != "application/octet-stream" {
+			t.Errorf("raw backend ContentType = %q, want %q", meta.ContentType, "application/octet-stream")
+		}
+
+		// Should have encrypted metadata
+		if meta.Metadata == nil {
+			t.Error("raw backend should have encrypted metadata")
+		} else if _, ok := meta.Metadata[MetadataKey]; !ok {
+			t.Errorf("raw backend metadata should have %q key", MetadataKey)
+		}
+	}
+
+	if !foundObject {
+		t.Fatal("no object found in backend after multipart upload")
+	}
+
+	// GetObject should return original ContentType
+	reader, meta, err := ops.GetObject(ctx, "testbucket", "/bigvideo.mp4")
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	reader.Close()
+
+	if meta.ContentType != originalContentType {
+		t.Errorf("GetObject ContentType = %q, want %q", meta.ContentType, originalContentType)
+	}
+
+	// HeadObject should also return original ContentType
+	headMeta, err := ops.HeadObject(ctx, "testbucket", "/bigvideo.mp4")
+	if err != nil {
+		t.Fatalf("HeadObject failed: %v", err)
+	}
+
+	if headMeta.ContentType != originalContentType {
+		t.Errorf("HeadObject ContentType = %q, want %q", headMeta.ContentType, originalContentType)
+	}
+}
+
+func TestMetadataBackwardCompatibility(t *testing.T) {
+	_, mockBackend := newTestOperations(t)
+	ctx := context.Background()
+
+	// Simulate an old object without encrypted metadata by storing directly in mock
+	// This tests backward compatibility - objects without enc-meta should still work
+	oldContentType := "text/plain"
+	content := []byte("old content without encrypted metadata")
+
+	// Store directly in mock backend without encrypted metadata
+	encKey := "legacy-object-key"
+	err := mockBackend.PutObject(ctx, "testbucket", encKey, bytes.NewReader(content), int64(len(content)), oldContentType, nil)
+	if err != nil {
+		t.Fatalf("direct PutObject failed: %v", err)
+	}
+
+	// Access directly via mock to verify it works
+	_, meta, err := mockBackend.GetObject(ctx, "testbucket", encKey)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+
+	// Without encrypted metadata, should return the raw content type
+	if meta.ContentType != oldContentType {
+		t.Errorf("ContentType = %q, want %q", meta.ContentType, oldContentType)
+	}
+
+	// Metadata should be nil (no enc-meta)
+	if meta.Metadata != nil {
+		t.Errorf("Metadata should be nil for legacy object, got %v", meta.Metadata)
+	}
+}
+
+func TestMetadataEmptyContentType(t *testing.T) {
+	ops, mockBackend := newTestOperations(t)
+	ctx := context.Background()
+
+	// Upload with empty content type
+	content := []byte("content with no type")
+	err := ops.PutObject(ctx, "testbucket", "/noct.bin", bytes.NewReader(content), int64(len(content)), "")
+	if err != nil {
+		t.Fatalf("PutObject failed: %v", err)
+	}
+
+	// Check raw storage - should still be application/octet-stream even with empty type
+	result, _ := mockBackend.ListObjects(ctx, "testbucket", "", "", 100, "")
+	for _, obj := range result.Objects {
+		_, meta, err := mockBackend.GetObject(ctx, "testbucket", obj.Key)
+		if err != nil {
+			continue
+		}
+		// With empty content type, should still store as octet-stream
+		if meta.ContentType != "application/octet-stream" {
+			t.Errorf("raw backend ContentType = %q, want %q", meta.ContentType, "application/octet-stream")
+		}
+	}
+}
+
 func BenchmarkPutObject(b *testing.B) {
 	key := make([]byte, 32)
 	pathCrypto, _ := crypto.NewPathEncryptor(key)
 	contentCrypto, _ := crypto.NewContentEncryptor(key)
+	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
 	mockBackend := backend.NewMockS3Backend()
 	mockBackend.CreateBucket("bench")
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto)
+	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
 	ctx := context.Background()
 
 	content := bytes.Repeat([]byte("X"), types.ChunkSize*2)
@@ -558,9 +781,10 @@ func BenchmarkGetObject(b *testing.B) {
 	key := make([]byte, 32)
 	pathCrypto, _ := crypto.NewPathEncryptor(key)
 	contentCrypto, _ := crypto.NewContentEncryptor(key)
+	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
 	mockBackend := backend.NewMockS3Backend()
 	mockBackend.CreateBucket("bench")
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto)
+	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
 	ctx := context.Background()
 
 	content := bytes.Repeat([]byte("X"), types.ChunkSize*2)
