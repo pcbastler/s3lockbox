@@ -1,0 +1,23 @@
+services:
+  s3lockbox:
+    image: git.apps.pcbastler.de/things/s3lockbox:latest
+    container_name: s3lockbox
+    restart: unless-stopped
+    ports:
+      - "9000:9000"
+    volumes:
+      - ./config:/config:ro
+      - ./keys:/keys:ro
+    environment:
+      # Server settings
+      - S3LOCKBOX_LISTEN=${S3LOCKBOX_LISTEN}
+      - S3LOCKBOX_PUBLIC_URL=${S3LOCKBOX_PUBLIC_URL}
+      # Encryption settings
+      - S3LOCKBOX_KEY_FILE=${S3LOCKBOX_KEY_FILE}
+      - S3LOCKBOX_PRESIGN_SECRET_FILE=${S3LOCKBOX_PRESIGN_SECRET_FILE}
+      - S3LOCKBOX_PRESIGN_MAX_EXPIRY=${S3LOCKBOX_PRESIGN_MAX_EXPIRY}
+      # Backend settings
+      - S3LOCKBOX_ENDPOINT=${S3LOCKBOX_ENDPOINT}
+      - S3LOCKBOX_REGION=${S3LOCKBOX_REGION}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}

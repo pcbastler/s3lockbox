@@ -13,7 +13,7 @@ func newTestPresignService() PresignService {
 	for i := range secret {
 		secret[i] = byte(i)
 	}
-	return NewPresignService(secret, "https://proxy.example.com", 86400)
+	return NewPresignService(secret, "https://proxy.example.local", 86400)
 }
 
 func TestPresignGenerate(t *testing.T) {
@@ -43,7 +43,7 @@ func TestPresignGenerate(t *testing.T) {
 			}
 
 			// Check URL structure
-			if !strings.HasPrefix(urlStr, "https://proxy.example.com/") {
+			if !strings.HasPrefix(urlStr, "https://proxy.example.local/") {
 				t.Errorf("URL should start with public URL: %s", urlStr)
 			}
 
@@ -90,7 +90,7 @@ func TestPresignValidateExpired(t *testing.T) {
 	secret := make([]byte, 32)
 	svc := &presignService{
 		secret:    secret,
-		publicURL: "https://proxy.example.com",
+		publicURL: "https://proxy.example.local",
 		maxExpiry: 86400,
 	}
 
@@ -98,7 +98,7 @@ func TestPresignValidateExpired(t *testing.T) {
 	expires := time.Now().Unix() - 100 // 100 seconds in the past
 	token := svc.generateToken("GET", "bucket", "/file.txt", expires)
 
-	urlStr := "https://proxy.example.com/bucket/file.txt?" +
+	urlStr := "https://proxy.example.local/bucket/file.txt?" +
 		paramToken + "=" + url.QueryEscape(token) + "&" +
 		paramExpires + "=" + "1" // Very old timestamp
 
@@ -134,9 +134,9 @@ func TestPresignValidateMissingParams(t *testing.T) {
 		name string
 		url  string
 	}{
-		{"no params", "https://proxy.example.com/bucket/file.txt"},
-		{"no token", "https://proxy.example.com/bucket/file.txt?" + paramExpires + "=9999999999"},
-		{"no expires", "https://proxy.example.com/bucket/file.txt?" + paramToken + "=abc123"},
+		{"no params", "https://proxy.example.local/bucket/file.txt"},
+		{"no token", "https://proxy.example.local/bucket/file.txt?" + paramExpires + "=9999999999"},
+		{"no expires", "https://proxy.example.local/bucket/file.txt?" + paramToken + "=abc123"},
 	}
 
 	for _, tt := range tests {
@@ -159,9 +159,9 @@ func TestPresignIsPresigned(t *testing.T) {
 		url      string
 		expected bool
 	}{
-		{"https://proxy.example.com/bucket/file.txt", false},
-		{"https://proxy.example.com/bucket/file.txt?" + paramToken + "=abc", true},
-		{"https://proxy.example.com/bucket/file.txt?" + paramExpires + "=123", true},
+		{"https://proxy.example.local/bucket/file.txt", false},
+		{"https://proxy.example.local/bucket/file.txt?" + paramToken + "=abc", true},
+		{"https://proxy.example.local/bucket/file.txt?" + paramExpires + "=123", true},
 	}
 
 	for _, tt := range tests {

@@ -28,3 +28,7 @@ keys/
 
 # Local config
 config.yaml
+config/config.yaml
+
+# Environment files
+.env
