@@ -136,6 +136,8 @@ func (o *Operations) GetObjectRange(ctx context.Context, bucket, key string, sta
 		return nil, 0, err
 	}
 
+	log.Printf("[GET-RANGE] bucket=%s path=%q range=%d-%d -> encrypted=%q", bucket, key, start, end, encKey)
+
 	// Calculate which chunks we need
 	cr := o.rangeCalc.CalculateChunks(start, end)
 	encStart, encEnd := o.rangeCalc.EncryptedByteRange(cr)

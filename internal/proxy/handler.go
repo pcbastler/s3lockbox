@@ -260,6 +260,9 @@ func (h *Handler) handleRangeRequest(w http.ResponseWriter, r *http.Request, buc
 	w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, meta.Size))
 	w.Header().Set("Accept-Ranges", "bytes")
+	if meta.ContentType != "" {
+		w.Header().Set("Content-Type", meta.ContentType)
+	}
 	w.WriteHeader(http.StatusPartialContent)
 
 	io.Copy(w, body)
