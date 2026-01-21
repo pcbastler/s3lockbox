@@ -1,7 +1,11 @@
-.PHONY: build test clean run deps lint
+.PHONY: build test clean run deps lint container
 
 # Binary name
 BINARY=s3proxy
+
+# Container settings
+IMAGE_NAME=s3lockbox
+IMAGE_TAG ?= latest
 
 # Build directory
 BUILD_DIR=bin
@@ -80,6 +84,10 @@ generate-keys:
 dev:
 	air
 
+# Build Docker container
+container:
+	docker build -t $(IMAGE_NAME):$(IMAGE_TAG) .
+
 # Help
 help:
 	@echo "Available targets:"
@@ -96,3 +104,4 @@ help:
 	@echo "  run            - Build and run with config.yaml"
 	@echo "  generate-keys  - Generate encryption keys"
 	@echo "  dev            - Run with auto-reload (requires air)"
+	@echo "  container      - Build Docker container"
