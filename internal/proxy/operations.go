@@ -37,6 +37,7 @@ type uploadInfo struct {
 	pendingPlain     []byte            // Partial chunk from last completed part
 	lastCompletePart int               // Highest part number processed in order
 	waitingParts     map[int]*partData // Parts waiting for predecessor
+	realParts        map[int]string    // Part number -> real S3 ETag (only for actually uploaded parts)
 }
 
 type partData struct {
@@ -345,6 +346,7 @@ func (o *Operations) CreateMultipartUpload(ctx context.Context, bucket, key, con
 		encKey:       encKey,
 		metadata:     s3Metadata,
 		waitingParts: make(map[int]*partData),
+		realParts:    make(map[int]string),
 	}
 	o.uploadsMu.Unlock()
 
@@ -368,6 +370,7 @@ func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID strin
 		info = &uploadInfo{
 			encKey:       encKey,
 			waitingParts: make(map[int]*partData),
+			realParts:    make(map[int]string),
 		}
 		o.uploadsMu.Lock()
 		o.uploads[uploadID] = info
@@ -420,6 +423,26 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 		log.Printf("[UPLOAD-PART] part %d: %d bytes combined, %d complete chunks, %d bytes pending",
 			currentPart, len(combined), numComplete, len(info.pendingPlain))
 
+		// Skip uploading if no complete chunks (all data buffered as pending)
+		// Exception: part 1 must always be uploaded (even if just header + empty chunk)
+		if numComplete == 0 && currentPart > 1 {
+			log.Printf("[UPLOAD-PART] part %d: no complete chunks, data buffered as pending", currentPart)
+			// Generate a fake ETag for the client (MD5 of plaintext)
+			// This part won't be uploaded to S3 - data is in pendingPlain
+			hash := md5.Sum(currentPlain)
+			lastEtag = "\"" + hex.EncodeToString(hash[:]) + "\""
+			// Note: we don't store in realParts because nothing was uploaded
+			// Check if next part is waiting
+			nextPart, ok := info.waitingParts[currentPart+1]
+			if !ok {
+				break
+			}
+			delete(info.waitingParts, currentPart+1)
+			currentPart++
+			currentPlain = nextPart.plaintext
+			continue
+		}
+
 		// Encrypt complete chunks to buffer (must be seekable for S3 retries)
 		var encReader io.Reader
 		if currentPart == 1 {
@@ -440,6 +463,7 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 		}
 		lastEtag = etag
 		info.lastCompletePart = currentPart
+		info.realParts[currentPart] = etag // Track the real S3 ETag
 
 		// Check if next part is waiting
 		nextPart, ok := info.waitingParts[currentPart+1]
@@ -456,6 +480,7 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 
 // CompleteMultipartUpload finalizes an encrypted multipart upload.
 // If there's pending plaintext from the last part, uploads it as the final part.
+// Uses the real S3 ETags from actually uploaded parts, not the client's ETags.
 func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error {
 	// Get upload info
 	o.uploadsMu.Lock()
@@ -476,6 +501,17 @@ func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, u
 		}
 	}
 
+	// Build the real parts list using only actually uploaded parts
+	var realParts []types.CompletedPart
+	if ok && info.realParts != nil {
+		for partNum, etag := range info.realParts {
+			realParts = append(realParts, types.CompletedPart{
+				PartNumber: partNum,
+				ETag:       etag,
+			})
+		}
+	}
+
 	// If there's pending plaintext, upload as final part
 	if ok && len(info.pendingPlain) > 0 {
 		finalPartNum := info.lastCompletePart + 1
@@ -493,14 +529,28 @@ func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, u
 			return fmt.Errorf("upload final part: %w", err)
 		}
 
-		// Add to parts list
-		parts = append(parts, types.CompletedPart{
+		realParts = append(realParts, types.CompletedPart{
 			PartNumber: finalPartNum,
 			ETag:       etag,
 		})
 	}
 
-	return o.backend.CompleteMultipartUpload(ctx, bucket, encKey, uploadID, parts)
+	// Sort parts by part number (S3 requires this)
+	sortParts(realParts)
+
+	log.Printf("[COMPLETE-MULTIPART] completing with %d real parts (client sent %d)", len(realParts), len(parts))
+	return o.backend.CompleteMultipartUpload(ctx, bucket, encKey, uploadID, realParts)
+}
+
+// sortParts sorts parts by part number (S3 requires ascending order).
+func sortParts(parts []types.CompletedPart) {
+	for i := 0; i < len(parts)-1; i++ {
+		for j := i + 1; j < len(parts); j++ {
+			if parts[i].PartNumber > parts[j].PartNumber {
+				parts[i], parts[j] = parts[j], parts[i]
+			}
+		}
+	}
 }
 
 // AbortMultipartUpload cancels an encrypted multipart upload.
