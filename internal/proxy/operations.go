@@ -38,6 +38,7 @@ type uploadInfo struct {
 	lastCompletePart int               // Highest part number processed in order
 	waitingParts     map[int]*partData // Parts waiting for predecessor
 	realParts        map[int]string    // Part number -> real S3 ETag (only for actually uploaded parts)
+	headerWritten    bool              // Whether the 4-byte header has been written to S3
 }
 
 type partData struct {
@@ -424,14 +425,15 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 			currentPart, len(combined), numComplete, len(info.pendingPlain))
 
 		// Skip uploading if no complete chunks (all data buffered as pending)
-		// Exception: part 1 must always be uploaded (even if just header + empty chunk)
-		if numComplete == 0 && currentPart > 1 {
+		if numComplete == 0 {
 			log.Printf("[UPLOAD-PART] part %d: no complete chunks, data buffered as pending", currentPart)
 			// Generate a fake ETag for the client (MD5 of plaintext)
 			// This part won't be uploaded to S3 - data is in pendingPlain
 			hash := md5.Sum(currentPlain)
 			lastEtag = "\"" + hex.EncodeToString(hash[:]) + "\""
 			// Note: we don't store in realParts because nothing was uploaded
+			// IMPORTANT: Still mark this part as complete so waiting parts can proceed
+			info.lastCompletePart = currentPart
 			// Check if next part is waiting
 			nextPart, ok := info.waitingParts[currentPart+1]
 			if !ok {
@@ -444,9 +446,11 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 		}
 
 		// Encrypt complete chunks to buffer (must be seekable for S3 retries)
+		// Use EncryptReader (with header) for first upload, then EncryptReaderNoHeader
 		var encReader io.Reader
-		if currentPart == 1 {
+		if !info.headerWritten {
 			encReader = o.contentCrypto.EncryptReader(bytes.NewReader(toEncrypt))
+			info.headerWritten = true
 		} else {
 			encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(toEncrypt))
 		}
@@ -515,10 +519,16 @@ func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, u
 	// If there's pending plaintext, upload as final part
 	if ok && len(info.pendingPlain) > 0 {
 		finalPartNum := info.lastCompletePart + 1
-		log.Printf("[COMPLETE-MULTIPART] uploading final part %d with %d pending bytes", finalPartNum, len(info.pendingPlain))
+		log.Printf("[COMPLETE-MULTIPART] uploading final part %d with %d pending bytes (headerWritten=%v)", finalPartNum, len(info.pendingPlain), info.headerWritten)
 
 		// Encrypt pending data to buffer (must be seekable for S3 retries)
-		encReader := o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(info.pendingPlain))
+		// Use EncryptReader (with header) if header hasn't been written yet
+		var encReader io.Reader
+		if !info.headerWritten {
+			encReader = o.contentCrypto.EncryptReader(bytes.NewReader(info.pendingPlain))
+		} else {
+			encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(info.pendingPlain))
+		}
 		encData, err := io.ReadAll(encReader)
 		if err != nil {
 			return fmt.Errorf("encrypt final part: %w", err)

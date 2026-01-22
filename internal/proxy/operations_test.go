@@ -829,6 +829,168 @@ func TestMultipartUploadLarge(t *testing.T) {
 	}
 }
 
+func TestMultipartUploadSmallParts(t *testing.T) {
+	// Test multipart upload where each part is smaller than one chunk.
+	// This tests the "no complete chunks" edge case.
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	// Create multipart upload
+	uploadID, err := ops.CreateMultipartUpload(ctx, "testbucket", "small-parts.bin", "application/octet-stream")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload 10 small parts, each smaller than one chunk (64KB)
+	// This simulates a scenario where part boundaries don't align with chunk boundaries
+	var parts []types.CompletedPart
+	var allContent []byte
+	partSize := types.ChunkSize / 3 // ~21KB per part
+
+	for partNum := 1; partNum <= 10; partNum++ {
+		partData := make([]byte, partSize)
+		for i := range partData {
+			partData[i] = byte((partNum*1000 + i) % 256)
+		}
+		allContent = append(allContent, partData...)
+
+		etag, err := ops.UploadPart(ctx, "testbucket", "small-parts.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum, err)
+		}
+
+		parts = append(parts, types.CompletedPart{
+			PartNumber: partNum,
+			ETag:       etag,
+		})
+	}
+
+	// Complete upload
+	err = ops.CompleteMultipartUpload(ctx, "testbucket", "small-parts.bin", uploadID, parts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify the assembled content can be decrypted correctly
+	reader, meta, err := ops.GetObject(ctx, "testbucket", "small-parts.bin")
+	if err != nil {
+		t.Fatalf("GetObject after multipart upload failed: %v", err)
+	}
+
+	got, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	if len(got) != len(allContent) {
+		t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), len(allContent))
+	}
+
+	if !bytes.Equal(got, allContent) {
+		for i := 0; i < len(allContent) && i < len(got); i++ {
+			if got[i] != allContent[i] {
+				t.Errorf("data mismatch at byte %d (chunk %d, offset %d): got 0x%02x, want 0x%02x",
+					i, i/types.ChunkSize, i%types.ChunkSize, got[i], allContent[i])
+				break
+			}
+		}
+	}
+
+	if meta.ContentType != "application/octet-stream" {
+		t.Errorf("ContentType = %q, want %q", meta.ContentType, "application/octet-stream")
+	}
+
+	// Also test range requests on the multipart-uploaded file
+	start := int64(partSize * 3)       // Start of 4th part
+	end := int64(partSize*7 + 1000)    // Into 8th part
+	rangeReader, length, err := ops.GetObjectRange(ctx, "testbucket", "small-parts.bin", start, end)
+	if err != nil {
+		t.Fatalf("GetObjectRange failed: %v", err)
+	}
+
+	rangeGot, err := io.ReadAll(rangeReader)
+	rangeReader.Close()
+	if err != nil {
+		t.Fatalf("ReadAll range failed: %v", err)
+	}
+
+	expectedRange := allContent[start : end+1]
+	if length != int64(len(expectedRange)) {
+		t.Errorf("range length mismatch: got %d, want %d", length, len(expectedRange))
+	}
+
+	if !bytes.Equal(rangeGot, expectedRange) {
+		t.Errorf("range content mismatch: got %d bytes, want %d bytes", len(rangeGot), len(expectedRange))
+	}
+}
+
+func TestMultipartUploadVerySmallParts(t *testing.T) {
+	// Test multipart upload where parts are tiny (much smaller than a chunk).
+	// Multiple consecutive parts might have zero complete chunks.
+	ops, _ := newTestOperations(t)
+	ctx := context.Background()
+
+	uploadID, err := ops.CreateMultipartUpload(ctx, "testbucket", "tiny-parts.bin", "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload 20 tiny parts (1KB each)
+	var parts []types.CompletedPart
+	var allContent []byte
+	partSize := 1024 // 1KB per part
+
+	for partNum := 1; partNum <= 20; partNum++ {
+		partData := make([]byte, partSize)
+		for i := range partData {
+			partData[i] = byte((partNum*100 + i) % 256)
+		}
+		allContent = append(allContent, partData...)
+
+		etag, err := ops.UploadPart(ctx, "testbucket", "tiny-parts.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum, err)
+		}
+
+		parts = append(parts, types.CompletedPart{
+			PartNumber: partNum,
+			ETag:       etag,
+		})
+	}
+
+	// Complete upload
+	err = ops.CompleteMultipartUpload(ctx, "testbucket", "tiny-parts.bin", uploadID, parts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify content
+	reader, _, err := ops.GetObject(ctx, "testbucket", "tiny-parts.bin")
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+
+	got, err := io.ReadAll(reader)
+	reader.Close()
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	if len(got) != len(allContent) {
+		t.Errorf("size mismatch: got %d bytes, want %d bytes", len(got), len(allContent))
+	}
+
+	if !bytes.Equal(got, allContent) {
+		for i := 0; i < len(allContent) && i < len(got); i++ {
+			if got[i] != allContent[i] {
+				t.Errorf("data mismatch at byte %d: got 0x%02x, want 0x%02x", i, got[i], allContent[i])
+				break
+			}
+		}
+	}
+}
+
 func TestAbortMultipartUpload(t *testing.T) {
 	ops, _ := newTestOperations(t)
 	ctx := context.Background()
