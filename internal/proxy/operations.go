@@ -420,7 +420,7 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 		log.Printf("[UPLOAD-PART] part %d: %d bytes combined, %d complete chunks, %d bytes pending",
 			currentPart, len(combined), numComplete, len(info.pendingPlain))
 
-		// Encrypt only complete chunks
+		// Encrypt complete chunks to buffer (must be seekable for S3 retries)
 		var encReader io.Reader
 		if currentPart == 1 {
 			encReader = o.contentCrypto.EncryptReader(bytes.NewReader(toEncrypt))
@@ -428,16 +428,13 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 			encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(toEncrypt))
 		}
 
-		// Calculate encrypted size
-		var encSize int64
-		if currentPart == 1 {
-			encSize = o.contentCrypto.CalcEncryptedSize(int64(len(toEncrypt)))
-		} else {
-			encSize = o.contentCrypto.CalcEncryptedSize(int64(len(toEncrypt))) - int64(types.HeaderSize)
+		encData, err := io.ReadAll(encReader)
+		if err != nil {
+			return "", fmt.Errorf("encrypt part %d: %w", currentPart, err)
 		}
 
-		// Upload to S3
-		etag, err := o.backend.UploadPart(ctx, bucket, info.encKey, uploadID, currentPart, encReader, encSize)
+		// Upload to S3 with seekable reader
+		etag, err := o.backend.UploadPart(ctx, bucket, info.encKey, uploadID, currentPart, bytes.NewReader(encData), int64(len(encData)))
 		if err != nil {
 			return "", fmt.Errorf("upload part %d: %w", currentPart, err)
 		}
@@ -484,11 +481,14 @@ func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, u
 		finalPartNum := info.lastCompletePart + 1
 		log.Printf("[COMPLETE-MULTIPART] uploading final part %d with %d pending bytes", finalPartNum, len(info.pendingPlain))
 
-		// Encrypt pending data (no header since it's not part 1)
+		// Encrypt pending data to buffer (must be seekable for S3 retries)
 		encReader := o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(info.pendingPlain))
-		encSize := o.contentCrypto.CalcEncryptedSize(int64(len(info.pendingPlain))) - int64(types.HeaderSize)
+		encData, err := io.ReadAll(encReader)
+		if err != nil {
+			return fmt.Errorf("encrypt final part: %w", err)
+		}
 
-		etag, err := o.backend.UploadPart(ctx, bucket, encKey, uploadID, finalPartNum, encReader, encSize)
+		etag, err := o.backend.UploadPart(ctx, bucket, encKey, uploadID, finalPartNum, bytes.NewReader(encData), int64(len(encData)))
 		if err != nil {
 			return fmt.Errorf("upload final part: %w", err)
 		}
