@@ -53,19 +53,54 @@ func main() {
 	}
 
 	// Create crypto components
-	pathCrypto, err := crypto.NewPathEncryptor(cfg.Encryption.Key)
-	if err != nil {
-		log.Fatalf("Failed to create path encryptor: %v", err)
-	}
+	var pathCrypto crypto.PathEncryptor
+	var contentCrypto crypto.ContentEncryptor
+	var metaCrypto crypto.MetadataEncryptor
 
-	contentCrypto, err := crypto.NewContentEncryptorWithChunkSize(cfg.Encryption.Key, cfg.Encryption.ChunkSize)
-	if err != nil {
-		log.Fatalf("Failed to create content encryptor: %v", err)
-	}
+	if cfg.Encryption.UseHKDF {
+		// Derive separate keys using HKDF
+		keys, err := crypto.DeriveKeys(cfg.Encryption.Key, cfg.Encryption.Salt)
+		if err != nil {
+			log.Fatalf("Failed to derive encryption keys: %v", err)
+		}
+		log.Println("Using HKDF key derivation")
 
-	metaCrypto, err := crypto.NewMetadataEncryptor(cfg.Encryption.Key)
-	if err != nil {
-		log.Fatalf("Failed to create metadata encryptor: %v", err)
+		pathCrypto, err = crypto.NewPathEncryptor(keys.PathKey)
+		if err != nil {
+			log.Fatalf("Failed to create path encryptor: %v", err)
+		}
+
+		contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(keys.ContentKey, cfg.Encryption.ChunkSize)
+		if err != nil {
+			log.Fatalf("Failed to create content encryptor: %v", err)
+		}
+
+		metaCrypto, err = crypto.NewMetadataEncryptor(keys.MetadataKey)
+		if err != nil {
+			log.Fatalf("Failed to create metadata encryptor: %v", err)
+		}
+
+		// Clear derived keys from memory (defense in depth)
+		keys.Clear()
+	} else {
+		// Legacy mode: use master key directly (backwards compatible)
+		log.Println("Using legacy single-key mode (consider enabling use_hkdf for better security)")
+
+		var err error
+		pathCrypto, err = crypto.NewPathEncryptor(cfg.Encryption.Key)
+		if err != nil {
+			log.Fatalf("Failed to create path encryptor: %v", err)
+		}
+
+		contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(cfg.Encryption.Key, cfg.Encryption.ChunkSize)
+		if err != nil {
+			log.Fatalf("Failed to create content encryptor: %v", err)
+		}
+
+		metaCrypto, err = crypto.NewMetadataEncryptor(cfg.Encryption.Key)
+		if err != nil {
+			log.Fatalf("Failed to create metadata encryptor: %v", err)
+		}
 	}
 
 	// Create operations layer

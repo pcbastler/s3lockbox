@@ -28,6 +28,26 @@ encryption:
   # - Use different keys for different environments
   key_file: "/etc/s3lockbox/master.key"
 
+  # Enable HKDF key derivation (recommended for new deployments)
+  # When enabled, three separate keys are derived from the master key:
+  # - Content encryption key (AES-256-GCM)
+  # - Path encryption key (AES-256-CTR)
+  # - Metadata encryption key (AES-256-GCM)
+  #
+  # IMPORTANT:
+  # - Default: false (for backwards compatibility with existing data)
+  # - New deployments should enable this for better security
+  # - Changing this setting makes existing encrypted data unreadable!
+  #   Migration requires: download all data -> change setting -> re-upload
+  # use_hkdf: true
+
+  # Path to HKDF salt file (optional, recommended when use_hkdf is enabled)
+  # Generate with: head -c 32 /dev/urandom > hkdf.salt && chmod 600 hkdf.salt
+  #
+  # The salt adds additional entropy to key derivation.
+  # If not provided, HKDF uses a zero-filled salt (still secure, but salt is recommended).
+  # salt_file: "/etc/s3lockbox/hkdf.salt"
+
   # Plaintext chunk size in bytes for encryption (default: 65536 = 64KB)
   # Each chunk is encrypted independently with its own nonce.
   #

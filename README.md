@@ -33,6 +33,12 @@ make generate-keys
 
 This creates `keys/master.key` and `keys/presign.key` with proper permissions.
 
+For new deployments with HKDF enabled (recommended), also generate a salt:
+
+```bash
+head -c 32 /dev/urandom > keys/hkdf.salt && chmod 600 keys/hkdf.salt
+```
+
 ### 2. Configure
 
 Copy and edit the example configuration:
@@ -71,6 +77,8 @@ Key settings:
 | `listen` | Address and port to bind (e.g., `127.0.0.1:9000`) |
 | `public_url` | Public URL for presigned URLs |
 | `encryption.key_file` | Path to 32-byte master encryption key |
+| `encryption.use_hkdf` | Enable HKDF key derivation (recommended for new deployments) |
+| `encryption.salt_file` | Path to HKDF salt file (optional, recommended with `use_hkdf`) |
 | `backend.endpoint` | S3-compatible endpoint URL |
 | `backend.region` | S3 region |
 | `presign.secret_file` | Path to presign HMAC secret (optional) |
@@ -180,6 +188,7 @@ make test-s3-all
 ## Security
 
 - **Master Key**: Back up your master key securely. Lost key = lost data (unrecoverable).
+- **HKDF Key Derivation**: New deployments should enable `use_hkdf: true` for best practice key separation.
 - **Key Isolation**: Use separate keys for encryption and presigning.
 - **File Permissions**: Key files should be `chmod 600`.
 - Never commit keys or `.env` files to version control.

@@ -23,7 +23,10 @@ type Config struct {
 // EncryptionConfig holds encryption-related settings.
 type EncryptionConfig struct {
 	KeyFile   string `yaml:"key_file"`
+	SaltFile  string `yaml:"salt_file"`  // Optional: HKDF salt file for key derivation
+	UseHKDF   bool   `yaml:"use_hkdf"`   // Enable HKDF key derivation (default: false for backwards compat)
 	Key       []byte `yaml:"-"`          // Loaded at runtime
+	Salt      []byte `yaml:"-"`          // Loaded at runtime (optional)
 	ChunkSize int    `yaml:"chunk_size"` // Plaintext chunk size in bytes (default: 65536)
 }
 
@@ -71,6 +74,15 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("load encryption key: %w", err)
 		}
 		cfg.Encryption.Key = key
+	}
+
+	// Load HKDF salt if configured
+	if cfg.Encryption.SaltFile != "" {
+		salt, err := os.ReadFile(cfg.Encryption.SaltFile)
+		if err != nil {
+			return nil, fmt.Errorf("load hkdf salt: %w", err)
+		}
+		cfg.Encryption.Salt = salt
 	}
 
 	// Load presign secret
