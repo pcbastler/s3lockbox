@@ -114,13 +114,28 @@ func newTestOps(t *testing.T) *testOpsSetup {
 	ctx := context.Background()
 
 	if cfg != nil && cfg.useRealS3 {
-		return newRealS3TestOps(t, ctx, cfg)
+		return newRealS3TestOps(t, ctx, cfg, 0)
 	}
-	return newMockTestOps(t, ctx)
+	return newMockTestOps(t, ctx, 0)
+}
+
+// newTestOpsWithChunkSize creates Operations with a custom chunk size.
+// Use this to test scenarios where parts are smaller than the chunk size.
+func newTestOpsWithChunkSize(t *testing.T, chunkSize int) *testOpsSetup {
+	t.Helper()
+
+	cfg := getTestConfig()
+	ctx := context.Background()
+
+	if cfg != nil && cfg.useRealS3 {
+		return newRealS3TestOps(t, ctx, cfg, chunkSize)
+	}
+	return newMockTestOps(t, ctx, chunkSize)
 }
 
 // newMockTestOps creates Operations using the mock backend.
-func newMockTestOps(t *testing.T, ctx context.Context) *testOpsSetup {
+// If chunkSize is 0, uses the default chunk size.
+func newMockTestOps(t *testing.T, ctx context.Context, chunkSize int) *testOpsSetup {
 	t.Helper()
 
 	key := make([]byte, 32)
@@ -133,7 +148,12 @@ func newMockTestOps(t *testing.T, ctx context.Context) *testOpsSetup {
 		t.Fatalf("failed to create path encryptor: %v", err)
 	}
 
-	contentCrypto, err := crypto.NewContentEncryptor(key)
+	var contentCrypto crypto.ContentEncryptor
+	if chunkSize > 0 {
+		contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(key, chunkSize)
+	} else {
+		contentCrypto, err = crypto.NewContentEncryptor(key)
+	}
 	if err != nil {
 		t.Fatalf("failed to create content encryptor: %v", err)
 	}
@@ -159,10 +179,14 @@ func newMockTestOps(t *testing.T, ctx context.Context) *testOpsSetup {
 }
 
 // newRealS3TestOps creates Operations using a real S3 backend.
-func newRealS3TestOps(t *testing.T, ctx context.Context, cfg *testBackendConfig) *testOpsSetup {
+// If chunkSize is 0, uses the default chunk size.
+func newRealS3TestOps(t *testing.T, ctx context.Context, cfg *testBackendConfig, chunkSize int) *testOpsSetup {
 	t.Helper()
 
 	t.Logf("Using real S3 backend: endpoint=%s bucket=%s", cfg.endpoint, cfg.bucket)
+	if chunkSize > 0 {
+		t.Logf("Using custom chunk size: %d bytes", chunkSize)
+	}
 
 	backendCfg := &config.BackendConfig{
 		Endpoint:  cfg.endpoint,
@@ -187,7 +211,12 @@ func newRealS3TestOps(t *testing.T, ctx context.Context, cfg *testBackendConfig)
 		t.Fatalf("failed to create path encryptor: %v", err)
 	}
 
-	contentCrypto, err := crypto.NewContentEncryptor(cfg.encKey)
+	var contentCrypto crypto.ContentEncryptor
+	if chunkSize > 0 {
+		contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(cfg.encKey, chunkSize)
+	} else {
+		contentCrypto, err = crypto.NewContentEncryptor(cfg.encKey)
+	}
 	if err != nil {
 		t.Fatalf("failed to create content encryptor: %v", err)
 	}
