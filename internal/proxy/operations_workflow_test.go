@@ -608,6 +608,8 @@ func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
 
 // TestWorkflow_Multipart_TinyParts tests multipart upload with very small parts (1KB each).
 // All data fits in pendingPlain until CompleteMultipartUpload.
+// NOTE: This test uses parts smaller than 5MB and will fail on real S3.
+// Use TestWorkflow_Multipart_S3Compliant_* tests for real S3 testing.
 func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 	setup := newTestOps(t)
 
@@ -677,6 +679,8 @@ func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 }
 
 // TestWorkflow_Multipart_LargeParts tests multipart upload with large parts (5 chunks each).
+// NOTE: This test uses parts smaller than 5MB and will fail on real S3.
+// Use TestWorkflow_Multipart_S3Compliant_* tests for real S3 testing.
 func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 	setup := newTestOps(t)
 
@@ -748,6 +752,190 @@ func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 
 	if len(retrieved) != len(original) {
 		t.Errorf("size mismatch: got %d, want %d", len(retrieved), len(original))
+	}
+
+	retrievedHash := hashData(retrieved)
+	if retrievedHash != originalHash {
+		t.Errorf("SHA256 mismatch!\n  original:  %s\n  retrieved: %s", originalHash, retrievedHash)
+		findFirstMismatch(t, original, retrieved)
+	}
+}
+
+// TestWorkflow_Multipart_S3Compliant_WithBuffering tests multipart upload with S3-compliant
+// part sizes (≥5MB) that are NOT exact multiples of the chunk size, to test buffering logic.
+// Part size: 5MB + 1KB = 5,243,904 bytes = 80 chunks + 1024 bytes pending per part.
+// This exercises the pendingPlain buffering across parts while working with real S3.
+func TestWorkflow_Multipart_S3Compliant_WithBuffering(t *testing.T) {
+	setup := newTestOps(t)
+
+	// 5MB + 1KB = 5,243,904 bytes
+	// 5,243,904 / 65,536 = 80.015625 -> 80 full chunks + 1024 bytes pending
+	partSize := 5*1024*1024 + 1024 // 5MB + 1KB
+	numParts := 3                  // ~15MB total, keeps test reasonably fast
+
+	t.Logf("Part size: %d bytes (%d full chunks + %d bytes pending per part)",
+		partSize, partSize/types.ChunkSize, partSize%types.ChunkSize)
+
+	// Build original content
+	var original []byte
+	for i := 1; i <= numParts; i++ {
+		partData := generateRandomData(t, partSize)
+		original = append(original, partData...)
+	}
+	originalHash := hashData(original)
+
+	key := setup.UniqueKey("multipart-s3compliant-buffered.bin")
+	setup.TrackKey(key)
+
+	// Create multipart upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "application/octet-stream")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum := 1; partNum <= numParts; partNum++ {
+		partData := original[offset : offset+partSize]
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{
+			PartNumber: partNum,
+			ETag:       etag,
+		})
+		offset += partSize
+	}
+
+	// Complete upload
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// GET and verify
+	reader, meta, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	if len(retrieved) != len(original) {
+		t.Errorf("size mismatch: got %d, want %d", len(retrieved), len(original))
+	}
+
+	if meta.Size != int64(len(original)) {
+		t.Errorf("meta.Size mismatch: got %d, want %d", meta.Size, len(original))
+	}
+
+	retrievedHash := hashData(retrieved)
+	if retrievedHash != originalHash {
+		t.Errorf("SHA256 mismatch!\n  original:  %s\n  retrieved: %s", originalHash, retrievedHash)
+		findFirstMismatch(t, original, retrieved)
+	}
+
+	// Verify via range request spanning part boundaries
+	t.Run("range_across_parts", func(t *testing.T) {
+		// Request range that spans from end of part 1 into part 2
+		rangeStart := int64(partSize - 10000)
+		rangeEnd := int64(partSize + 10000)
+		expectedRange := original[rangeStart : rangeEnd+1]
+		expectedRangeHash := hashData(expectedRange)
+
+		rangeReader, _, err := setup.Ops.GetObjectRange(setup.Ctx, setup.Bucket, key, rangeStart, rangeEnd)
+		if err != nil {
+			t.Fatalf("GetObjectRange failed: %v", err)
+		}
+		defer rangeReader.Close()
+
+		rangeData, _ := io.ReadAll(rangeReader)
+		rangeHash := hashData(rangeData)
+		if rangeHash != expectedRangeHash {
+			t.Errorf("range SHA256 mismatch")
+		}
+	})
+}
+
+// TestWorkflow_Multipart_S3Compliant_VariableWithPending tests multipart upload with
+// S3-compliant variable-sized parts that each leave pending data.
+// Uses parts of 5MB+1KB, 5MB+2KB, 5MB+3KB, etc. to test different pending buffer sizes.
+func TestWorkflow_Multipart_S3Compliant_VariableWithPending(t *testing.T) {
+	setup := newTestOps(t)
+
+	baseSize := 5 * 1024 * 1024 // 5MB base
+	numParts := 4
+
+	// Build original content with variable part sizes
+	var original []byte
+	var partSizes []int
+	for i := 1; i <= numParts; i++ {
+		// 5MB + i*1KB, each leaves different pending size
+		partSize := baseSize + i*1024
+		partSizes = append(partSizes, partSize)
+		partData := generateRandomData(t, partSize)
+		original = append(original, partData...)
+	}
+	originalHash := hashData(original)
+
+	t.Logf("Total size: %d bytes, part sizes: %v", len(original), partSizes)
+
+	key := setup.UniqueKey("multipart-s3compliant-variable.bin")
+	setup.TrackKey(key)
+
+	// Create multipart upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "application/octet-stream")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum := 1; partNum <= numParts; partNum++ {
+		size := partSizes[partNum-1]
+		partData := original[offset : offset+size]
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		if err != nil {
+			t.Fatalf("UploadPart %d (size=%d) failed: %v", partNum, size, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{
+			PartNumber: partNum,
+			ETag:       etag,
+		})
+		offset += size
+	}
+
+	// Complete upload
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// GET and verify
+	reader, meta, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	if len(retrieved) != len(original) {
+		t.Errorf("size mismatch: got %d, want %d", len(retrieved), len(original))
+	}
+
+	if meta.Size != int64(len(original)) {
+		t.Errorf("meta.Size mismatch: got %d, want %d", meta.Size, len(original))
 	}
 
 	retrievedHash := hashData(retrieved)
