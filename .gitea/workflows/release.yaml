@@ -1,0 +1,115 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Get version from tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+
+      - name: Build binaries
+        run: |
+          VERSION=${{ steps.version.outputs.version }}
+          COMMIT=$(git rev-parse --short HEAD)
+          BUILD_TIME=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+          LDFLAGS="-X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}"
+
+          mkdir -p bin
+
+          GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-linux-amd64 ./cmd/s3proxy
+          GOOS=linux GOARCH=arm64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-linux-arm64 ./cmd/s3proxy
+          GOOS=darwin GOARCH=amd64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-darwin-amd64 ./cmd/s3proxy
+          GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-darwin-arm64 ./cmd/s3proxy
+          GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-windows-amd64.exe ./cmd/s3proxy
+
+      - name: Generate release notes with AI
+        id: release_notes
+        run: |
+          VERSION=${{ steps.version.outputs.version }}
+
+          # Get previous tag
+          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+
+          # Generate diff
+          if [ -n "$PREV_TAG" ]; then
+            DIFF=$(git diff "$PREV_TAG"..HEAD --stat)
+            DIFF_DETAIL=$(git log "$PREV_TAG"..HEAD --oneline)
+          else
+            DIFF="Initial release"
+            DIFF_DETAIL="Initial release"
+          fi
+
+          # Read README
+          README=$(cat README.md)
+
+          # Call OpenAI-compatible API
+          PROMPT="You are a release notes generator. Based on the following git diff and README, generate concise and professional release notes in markdown format.
+
+          Version: ${VERSION}
+
+          Git changes (commits):
+          ${DIFF_DETAIL}
+
+          Git diff stats:
+          ${DIFF}
+
+          Project README:
+          ${README}
+
+          Generate release notes that:
+          1. Start with a brief summary of what this release includes
+          2. List key changes/features as bullet points
+          3. Note any breaking changes if apparent
+          4. Keep it concise but informative
+
+          Output only the release notes markdown, nothing else."
+
+          # Escape the prompt for JSON
+          ESCAPED_PROMPT=$(echo "$PROMPT" | jq -Rs .)
+
+          RESPONSE=$(curl -s "${{ secrets.AI_REVIWER_ENDPOINT }}/chat/completions" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${{ secrets.AI_REVIWER_KEY }}" \
+            -d "{
+              \"model\": \"gpt-4o\",
+              \"messages\": [{\"role\": \"user\", \"content\": $ESCAPED_PROMPT}],
+              \"temperature\": 0.7
+            }")
+
+          # Extract the content from the response
+          NOTES=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // "Release ${VERSION}"')
+
+          # Save to file for the release step
+          echo "$NOTES" > release_notes.md
+
+          echo "Generated release notes:"
+          cat release_notes.md
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          body_path: release_notes.md
+          files: |
+            bin/s3proxy-${{ steps.version.outputs.version }}-linux-amd64
+            bin/s3proxy-${{ steps.version.outputs.version }}-linux-arm64
+            bin/s3proxy-${{ steps.version.outputs.version }}-darwin-amd64
+            bin/s3proxy-${{ steps.version.outputs.version }}-darwin-arm64
+            bin/s3proxy-${{ steps.version.outputs.version }}-windows-amd64.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
