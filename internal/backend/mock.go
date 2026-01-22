@@ -14,9 +14,10 @@ import (
 
 // MockS3Backend is an in-memory S3 backend for testing.
 type MockS3Backend struct {
-	mu      sync.RWMutex
-	buckets map[string]map[string]*mockObject
-	uploads map[string]*mockUpload
+	mu          sync.RWMutex
+	buckets     map[string]map[string]*mockObject
+	uploads     map[string]*mockUpload
+	minPartSize int // Minimum size for non-final parts (0 = no validation)
 }
 
 type mockObject struct {
@@ -34,11 +35,23 @@ type mockUpload struct {
 	parts       map[int][]byte
 }
 
-// NewMockS3Backend creates a new mock backend.
+// NewMockS3Backend creates a new mock backend with no size validation (permissive).
 func NewMockS3Backend() *MockS3Backend {
 	return &MockS3Backend{
-		buckets: make(map[string]map[string]*mockObject),
-		uploads: make(map[string]*mockUpload),
+		buckets:     make(map[string]map[string]*mockObject),
+		uploads:     make(map[string]*mockUpload),
+		minPartSize: 0, // No validation by default
+	}
+}
+
+// NewMockS3BackendWithMinPartSize creates a mock backend that enforces minimum part size.
+// Non-final parts smaller than minPartSize will cause CompleteMultipartUpload to fail
+// with EntityTooSmall error, similar to real S3 behavior.
+func NewMockS3BackendWithMinPartSize(minPartSize int) *MockS3Backend {
+	return &MockS3Backend{
+		buckets:     make(map[string]map[string]*mockObject),
+		uploads:     make(map[string]*mockUpload),
+		minPartSize: minPartSize,
 	}
 }
 
@@ -278,6 +291,20 @@ func (m *MockS3Backend) CompleteMultipartUpload(ctx context.Context, bucket, key
 	upload, ok := m.uploads[uploadID]
 	if !ok {
 		return types.ErrNoSuchKey
+	}
+
+	// Validate minimum part size (if configured)
+	// All parts except the last must be >= minPartSize (like real S3)
+	if m.minPartSize > 0 && len(parts) > 1 {
+		for i := 0; i < len(parts)-1; i++ {
+			partData, ok := upload.parts[parts[i].PartNumber]
+			if !ok {
+				return types.ErrNoSuchKey
+			}
+			if len(partData) < m.minPartSize {
+				return types.NewEntityTooSmallError(parts[i].PartNumber, len(partData), m.minPartSize)
+			}
+		}
 	}
 
 	// Assemble parts in order

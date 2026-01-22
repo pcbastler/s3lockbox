@@ -118,6 +118,65 @@ make lint
 make build-all
 ```
 
+## Testing
+
+### Unit Tests
+
+Unit tests run against a mock backend and require no external infrastructure:
+
+```bash
+make test
+```
+
+### S3 Compatibility Testing
+
+To verify compatibility with a real S3 backend, you can run all tests against an actual S3 endpoint. This is useful to ensure a specific S3 provider (AWS, Hetzner, Wasabi, MinIO, etc.) is fully supported.
+
+**Prerequisites:**
+
+- An S3-compatible endpoint with valid credentials
+- An existing bucket for testing (not created automatically)
+- Tests create and delete temporary objects in the bucket
+
+**Environment Variables:**
+
+| Variable | Description | Example |
+|----------|-------------|---------|
+| `S3_TEST_ENDPOINT` | S3 endpoint URL | `https://s3.us-east-1.amazonaws.com` |
+| `S3_TEST_REGION` | AWS region | `us-east-1` |
+| `S3_TEST_ACCESS_KEY` | Access Key ID | `AKIAIOSFODNN7EXAMPLE` |
+| `S3_TEST_SECRET_KEY` | Secret Access Key | `wJalrXUtnFEMI/K7MDENG/...` |
+| `S3_TEST_BUCKET` | Bucket name for testing | `my-test-bucket` |
+
+**Run with compatibility report:**
+
+```bash
+S3_TEST_ENDPOINT=https://s3.us-east-1.amazonaws.com \
+S3_TEST_REGION=us-east-1 \
+S3_TEST_ACCESS_KEY=your-key \
+S3_TEST_SECRET_KEY=your-secret \
+S3_TEST_BUCKET=your-bucket \
+make test-s3-compat
+```
+
+This runs all tests and generates a compatibility report showing:
+- Number of passed/failed/skipped tests
+- List of failed tests (if any)
+- Summary of supported features
+
+**Run without report (raw output):**
+
+```bash
+S3_TEST_ENDPOINT=https://s3.us-east-1.amazonaws.com \
+S3_TEST_REGION=us-east-1 \
+S3_TEST_ACCESS_KEY=your-key \
+S3_TEST_SECRET_KEY=your-secret \
+S3_TEST_BUCKET=your-bucket \
+make test-s3-all
+```
+
+**Tip:** Store environment variables in a `.env` file and load them with `source .env` before running tests.
+
 ## Security
 
 - **Master Key**: Back up your master key securely. Lost key = lost data (unrecoverable).

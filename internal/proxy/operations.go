@@ -18,6 +18,9 @@ import (
 // MetadataKey is the S3 custom metadata key for encrypted metadata.
 const MetadataKey = "enc-meta"
 
+// DefaultMinPartSize is the S3 minimum part size for non-final parts (5MB).
+const DefaultMinPartSize = 5 * 1024 * 1024
+
 // Operations provides encrypted S3 operations.
 type Operations struct {
 	backend       backend.S3Backend
@@ -25,6 +28,7 @@ type Operations struct {
 	contentCrypto crypto.ContentEncryptor
 	metaCrypto    crypto.MetadataEncryptor
 	rangeCalc     *crypto.RangeCalculator
+	minPartSize   int // Minimum size for non-final S3 parts (default 5MB)
 
 	// Upload tracking for encrypted keys and metadata
 	uploadsMu sync.RWMutex
@@ -35,7 +39,9 @@ type uploadInfo struct {
 	encKey           string
 	metadata         map[string]string
 	pendingPlain     []byte            // Partial chunk from last completed part
+	pendingEncrypted []byte            // Encrypted data < minPartSize waiting to be uploaded
 	lastCompletePart int               // Highest part number processed in order
+	nextS3PartNum    int               // Next part number to use when uploading to S3
 	waitingParts     map[int]*partData // Parts waiting for predecessor
 	realParts        map[int]string    // Part number -> real S3 ETag (only for actually uploaded parts)
 	headerWritten    bool              // Whether the 4-byte header has been written to S3
@@ -45,12 +51,25 @@ type partData struct {
 	plaintext []byte // Buffered plaintext
 }
 
-// NewOperations creates the operations handler.
+// NewOperations creates the operations handler with default settings.
 func NewOperations(
 	backend backend.S3Backend,
 	pathCrypto crypto.PathEncryptor,
 	contentCrypto crypto.ContentEncryptor,
 	metaCrypto crypto.MetadataEncryptor,
+) *Operations {
+	return NewOperationsWithMinPartSize(backend, pathCrypto, contentCrypto, metaCrypto, DefaultMinPartSize)
+}
+
+// NewOperationsWithMinPartSize creates the operations handler with a custom minimum part size.
+// The minPartSize controls when accumulated encrypted data is uploaded to S3.
+// Use DefaultMinPartSize (5MB) for production with real S3.
+func NewOperationsWithMinPartSize(
+	backend backend.S3Backend,
+	pathCrypto crypto.PathEncryptor,
+	contentCrypto crypto.ContentEncryptor,
+	metaCrypto crypto.MetadataEncryptor,
+	minPartSize int,
 ) *Operations {
 	return &Operations{
 		backend:       backend,
@@ -58,6 +77,7 @@ func NewOperations(
 		contentCrypto: contentCrypto,
 		metaCrypto:    metaCrypto,
 		rangeCalc:     crypto.NewRangeCalculator(contentCrypto.ChunkSize()),
+		minPartSize:   minPartSize,
 		uploads:       make(map[string]*uploadInfo),
 	}
 }
@@ -405,6 +425,10 @@ func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID strin
 
 // processPartChain processes a part and any buffered successors sequentially.
 // Must be called with uploadsMu held.
+//
+// Key behavior: To ensure S3 compliance, we accumulate encrypted data until we have
+// at least minPartSize bytes before uploading. This prevents small parts from being
+// uploaded as non-final parts (which S3 rejects with EntityTooSmall).
 func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID string, info *uploadInfo, startPartNum int, startPlaintext []byte) (string, error) {
 	var lastEtag string
 	currentPart := startPartNum
@@ -421,53 +445,50 @@ func (o *Operations) processPartChain(ctx context.Context, bucket, uploadID stri
 		info.pendingPlain = make([]byte, len(combined)-numComplete*chunkSize)
 		copy(info.pendingPlain, combined[numComplete*chunkSize:])
 
-		log.Printf("[UPLOAD-PART] part %d: %d bytes combined, %d complete chunks, %d bytes pending",
-			currentPart, len(combined), numComplete, len(info.pendingPlain))
+		log.Printf("[UPLOAD-PART] part %d: %d bytes combined, %d complete chunks, %d bytes pending plain, %d bytes pending encrypted",
+			currentPart, len(combined), numComplete, len(info.pendingPlain), len(info.pendingEncrypted))
 
-		// Skip uploading if no complete chunks (all data buffered as pending)
-		if numComplete == 0 {
-			log.Printf("[UPLOAD-PART] part %d: no complete chunks, data buffered as pending", currentPart)
-			// Generate a fake ETag for the client (MD5 of plaintext)
-			// This part won't be uploaded to S3 - data is in pendingPlain
-			hash := md5.Sum(currentPlain)
-			lastEtag = "\"" + hex.EncodeToString(hash[:]) + "\""
-			// Note: we don't store in realParts because nothing was uploaded
-			// IMPORTANT: Still mark this part as complete so waiting parts can proceed
-			info.lastCompletePart = currentPart
-			// Check if next part is waiting
-			nextPart, ok := info.waitingParts[currentPart+1]
-			if !ok {
-				break
-			}
-			delete(info.waitingParts, currentPart+1)
-			currentPart++
-			currentPlain = nextPart.plaintext
-			continue
-		}
-
-		// Encrypt complete chunks to buffer (must be seekable for S3 retries)
-		// Use EncryptReader (with header) for first upload, then EncryptReaderNoHeader
-		var encReader io.Reader
-		if !info.headerWritten {
-			encReader = o.contentCrypto.EncryptReader(bytes.NewReader(toEncrypt))
-			info.headerWritten = true
-		} else {
-			encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(toEncrypt))
-		}
-
-		encData, err := io.ReadAll(encReader)
-		if err != nil {
-			return "", fmt.Errorf("encrypt part %d: %w", currentPart, err)
-		}
-
-		// Upload to S3 with seekable reader
-		etag, err := o.backend.UploadPart(ctx, bucket, info.encKey, uploadID, currentPart, bytes.NewReader(encData), int64(len(encData)))
-		if err != nil {
-			return "", fmt.Errorf("upload part %d: %w", currentPart, err)
-		}
-		lastEtag = etag
+		// Generate a client-facing ETag from the plaintext (MD5)
+		// This is returned to the client regardless of whether we upload to S3
+		hash := md5.Sum(currentPlain)
+		lastEtag = "\"" + hex.EncodeToString(hash[:]) + "\""
 		info.lastCompletePart = currentPart
-		info.realParts[currentPart] = etag // Track the real S3 ETag
+
+		// If there are complete chunks, encrypt and add to pendingEncrypted
+		if numComplete > 0 {
+			// Encrypt complete chunks
+			// Use EncryptReader (with header) for first encryption, then EncryptReaderNoHeader
+			var encReader io.Reader
+			if !info.headerWritten {
+				encReader = o.contentCrypto.EncryptReader(bytes.NewReader(toEncrypt))
+				info.headerWritten = true
+			} else {
+				encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(toEncrypt))
+			}
+
+			encData, err := io.ReadAll(encReader)
+			if err != nil {
+				return "", fmt.Errorf("encrypt part %d: %w", currentPart, err)
+			}
+
+			// Accumulate encrypted data
+			info.pendingEncrypted = append(info.pendingEncrypted, encData...)
+			log.Printf("[UPLOAD-PART] part %d: encrypted %d bytes, total pending encrypted: %d bytes",
+				currentPart, len(encData), len(info.pendingEncrypted))
+		}
+
+		// Upload to S3 if we have accumulated enough encrypted data
+		if len(info.pendingEncrypted) >= o.minPartSize {
+			info.nextS3PartNum++
+			etag, err := o.backend.UploadPart(ctx, bucket, info.encKey, uploadID, info.nextS3PartNum,
+				bytes.NewReader(info.pendingEncrypted), int64(len(info.pendingEncrypted)))
+			if err != nil {
+				return "", fmt.Errorf("upload S3 part %d: %w", info.nextS3PartNum, err)
+			}
+			info.realParts[info.nextS3PartNum] = etag
+			log.Printf("[UPLOAD-PART] uploaded S3 part %d with %d bytes", info.nextS3PartNum, len(info.pendingEncrypted))
+			info.pendingEncrypted = nil // Clear the buffer
+		}
 
 		// Check if next part is waiting
 		nextPart, ok := info.waitingParts[currentPart+1]
@@ -516,31 +537,42 @@ func (o *Operations) CompleteMultipartUpload(ctx context.Context, bucket, key, u
 		}
 	}
 
-	// If there's pending plaintext, upload as final part
-	if ok && len(info.pendingPlain) > 0 {
-		finalPartNum := info.lastCompletePart + 1
-		log.Printf("[COMPLETE-MULTIPART] uploading final part %d with %d pending bytes (headerWritten=%v)", finalPartNum, len(info.pendingPlain), info.headerWritten)
+	// Upload any remaining data as the final part
+	// This includes: pendingEncrypted (buffered encrypted data < minPartSize) + pendingPlain (incomplete chunk)
+	// The final part can be any size, so we combine everything and upload it
+	if ok && (len(info.pendingEncrypted) > 0 || len(info.pendingPlain) > 0) {
+		var finalData []byte
 
-		// Encrypt pending data to buffer (must be seekable for S3 retries)
-		// Use EncryptReader (with header) if header hasn't been written yet
-		var encReader io.Reader
-		if !info.headerWritten {
-			encReader = o.contentCrypto.EncryptReader(bytes.NewReader(info.pendingPlain))
-		} else {
-			encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(info.pendingPlain))
-		}
-		encData, err := io.ReadAll(encReader)
-		if err != nil {
-			return fmt.Errorf("encrypt final part: %w", err)
+		// Start with any buffered encrypted data
+		finalData = append(finalData, info.pendingEncrypted...)
+
+		// Encrypt any remaining plaintext and append
+		if len(info.pendingPlain) > 0 {
+			var encReader io.Reader
+			if !info.headerWritten {
+				encReader = o.contentCrypto.EncryptReader(bytes.NewReader(info.pendingPlain))
+			} else {
+				encReader = o.contentCrypto.EncryptReaderNoHeader(bytes.NewReader(info.pendingPlain))
+			}
+			encData, err := io.ReadAll(encReader)
+			if err != nil {
+				return fmt.Errorf("encrypt final part: %w", err)
+			}
+			finalData = append(finalData, encData...)
 		}
 
-		etag, err := o.backend.UploadPart(ctx, bucket, encKey, uploadID, finalPartNum, bytes.NewReader(encData), int64(len(encData)))
+		// Upload as final part (any size is allowed for the final part)
+		info.nextS3PartNum++
+		log.Printf("[COMPLETE-MULTIPART] uploading final S3 part %d with %d bytes (%d pending encrypted + %d pending plain)",
+			info.nextS3PartNum, len(finalData), len(info.pendingEncrypted), len(info.pendingPlain))
+
+		etag, err := o.backend.UploadPart(ctx, bucket, encKey, uploadID, info.nextS3PartNum, bytes.NewReader(finalData), int64(len(finalData)))
 		if err != nil {
 			return fmt.Errorf("upload final part: %w", err)
 		}
 
 		realParts = append(realParts, types.CompletedPart{
-			PartNumber: finalPartNum,
+			PartNumber: info.nextS3PartNum,
 			ETag:       etag,
 		})
 	}

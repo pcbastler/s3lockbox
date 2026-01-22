@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	mrand "math/rand"
+	"strings"
 	"testing"
 
 	"s3lockbox/internal/types"
@@ -13,6 +14,7 @@ import (
 // TestWorkflow_SimplePutGet tests basic PUT then GET with SHA256 verification.
 // Covers various file sizes from empty to multi-chunk.
 func TestWorkflow_SimplePutGet(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
 	tests := []struct {
@@ -77,6 +79,7 @@ func TestWorkflow_SimplePutGet(t *testing.T) {
 
 // TestWorkflow_PutGetRange_Aligned tests range requests on exact chunk boundaries.
 func TestWorkflow_PutGetRange_Aligned(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
 	// Create a 5-chunk file
@@ -141,6 +144,7 @@ func TestWorkflow_PutGetRange_Aligned(t *testing.T) {
 
 // TestWorkflow_PutGetRange_Unaligned tests range requests that cross chunk boundaries.
 func TestWorkflow_PutGetRange_Unaligned(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
 	// Create a 5-chunk + partial file
@@ -225,13 +229,17 @@ func TestWorkflow_PutGetRange_Unaligned(t *testing.T) {
 	}
 }
 
-// TestWorkflow_Multipart_32KB_Sorted tests multipart upload with 32KB parts in order.
-// 32KB = 0.5 chunks, so every 2 parts form 1 complete chunk.
-func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
-	setup := newTestOps(t)
+// TestWorkflow_Multipart_S3SmallParts_Sorted tests multipart upload with S3-compliant 5MB parts
+// using an 8MB chunk size, so each part is ~62.5% of a chunk (similar ratio to 32KB/64KB).
+// This tests the "parts smaller than chunk" scenario with S3-compliant sizes.
+func TestWorkflow_Multipart_S3SmallParts_Sorted(t *testing.T) {
+	defer recoverTest(t)
+	// Use 8MB chunk size so 5MB parts are smaller than one chunk
+	chunkSize := 8 * 1024 * 1024
+	setup := newTestOpsWithChunkSize(t, chunkSize)
 
-	partSize := 32 * 1024 // 32KB
-	numParts := 10        // 320KB total = 5 chunks
+	partSize := 5 * 1024 * 1024 // 5MB parts (62.5% of 8MB chunk)
+	numParts := 4               // 20MB total
 
 	// Build original content
 	var original []byte
@@ -241,7 +249,10 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 	}
 	originalHash := hashData(original)
 
-	key := setup.UniqueKey("multipart-32kb.bin")
+	t.Logf("Chunk size: %d bytes, Part size: %d bytes (%.1f%% of chunk)",
+		chunkSize, partSize, float64(partSize)/float64(chunkSize)*100)
+
+	key := setup.UniqueKey("multipart-s3smallparts.bin")
 	setup.TrackKey(key)
 
 	// Create multipart upload
@@ -298,10 +309,10 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 		findFirstMismatch(t, original, retrieved)
 	}
 
-	// Also verify via range request
+	// Also verify via range request spanning part boundaries
 	t.Run("range_verification", func(t *testing.T) {
-		rangeStart := int64(partSize * 3) // Start of 4th part
-		rangeEnd := int64(partSize*7 - 1) // End of 7th part
+		rangeStart := int64(partSize - 1000) // End of 1st part
+		rangeEnd := int64(partSize*2 + 1000) // Into 3rd part
 		expectedRange := original[rangeStart : rangeEnd+1]
 		expectedRangeHash := hashData(expectedRange)
 
@@ -319,13 +330,17 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 	})
 }
 
-// TestWorkflow_Multipart_48KB_Sorted tests multipart upload with 48KB parts.
-// 48KB = 0.75 chunks. Pattern: 4 parts = 3 chunks (192KB).
-func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
-	setup := newTestOps(t)
+// TestWorkflow_Multipart_S3Misaligned_Sorted tests multipart upload with S3-compliant 5MB parts
+// using a 7MB chunk size, so each part is ~71% of a chunk (similar ratio to 48KB/64KB = 75%).
+// This tests misaligned part boundaries with S3-compliant sizes.
+func TestWorkflow_Multipart_S3Misaligned_Sorted(t *testing.T) {
+	defer recoverTest(t)
+	// Use 7MB chunk size so 5MB parts are ~71% of a chunk
+	chunkSize := 7 * 1024 * 1024
+	setup := newTestOpsWithChunkSize(t, chunkSize)
 
-	partSize := 48 * 1024 // 48KB
-	numParts := 12        // 576KB total = 9 chunks
+	partSize := 5 * 1024 * 1024 // 5MB parts (71% of 7MB chunk)
+	numParts := 4               // 20MB total
 
 	// Build original content
 	var original []byte
@@ -335,7 +350,10 @@ func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
 	}
 	originalHash := hashData(original)
 
-	key := setup.UniqueKey("multipart-48kb.bin")
+	t.Logf("Chunk size: %d bytes, Part size: %d bytes (%.1f%% of chunk)",
+		chunkSize, partSize, float64(partSize)/float64(chunkSize)*100)
+
+	key := setup.UniqueKey("multipart-s3misaligned.bin")
 	setup.TrackKey(key)
 
 	// Create multipart upload
@@ -397,29 +415,32 @@ func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
 	}
 }
 
-// TestWorkflow_Multipart_Variable_Sorted tests multipart upload with variable size parts (i*8KB).
-// Part sizes: 8KB, 16KB, 24KB, ..., 320KB (40 parts)
-// Total: 8KB * (1+2+...+40) = 8KB * 820 = 6,560KB
-func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
+// TestWorkflow_Multipart_S3Variable_Sorted tests multipart upload with S3-compliant variable size parts.
+// Part sizes: 5MB+1KB, 5MB+2KB, 5MB+3KB, 5MB+4KB (4 parts with varying sizes)
+// Total: ~20MB with slight variations in size.
+func TestWorkflow_Multipart_S3Variable_Sorted(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
-	baseSize := 8 * 1024 // 8KB
-	numParts := 40
+	baseSize := 5 * 1024 * 1024 // 5MB base
+	numParts := 4
 
-	// Build original content with variable part sizes
+	// Build original content with variable part sizes (5MB + i*1KB)
 	var original []byte
 	var partOffsets []int // Track where each part starts
+	var partSizes []int
 	for i := 1; i <= numParts; i++ {
 		partOffsets = append(partOffsets, len(original))
-		partSize := baseSize * i
+		partSize := baseSize + i*1024 // 5MB + i*1KB
+		partSizes = append(partSizes, partSize)
 		partData := generateRandomData(t, partSize)
 		original = append(original, partData...)
 	}
 	originalHash := hashData(original)
 
-	t.Logf("Total size: %d bytes (%d chunks)", len(original), (len(original)+types.ChunkSize-1)/types.ChunkSize)
+	t.Logf("Total size: %d bytes, part sizes: %v", len(original), partSizes)
 
-	key := setup.UniqueKey("multipart-variable.bin")
+	key := setup.UniqueKey("multipart-s3variable.bin")
 	setup.TrackKey(key)
 
 	// Create multipart upload
@@ -431,7 +452,7 @@ func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
 	// Upload parts in order
 	var completedParts []types.CompletedPart
 	for partNum := 1; partNum <= numParts; partNum++ {
-		partSize := baseSize * partNum
+		partSize := partSizes[partNum-1]
 		start := partOffsets[partNum-1]
 		partData := original[start : start+partSize]
 
@@ -517,28 +538,31 @@ func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
 	})
 }
 
-// TestWorkflow_Multipart_Variable_OutOfOrder tests multipart upload with parts arriving out of order.
-// Uses same variable part sizes as TestWorkflow_Multipart_Variable_Sorted but shuffled.
-func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
+// TestWorkflow_Multipart_S3Variable_OutOfOrder tests multipart upload with S3-compliant parts arriving out of order.
+// Uses same variable part sizes as TestWorkflow_Multipart_S3Variable_Sorted but shuffled.
+func TestWorkflow_Multipart_S3Variable_OutOfOrder(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
-	baseSize := 8 * 1024 // 8KB
-	numParts := 40
+	baseSize := 5 * 1024 * 1024 // 5MB base
+	numParts := 4
 
-	// Build original content with variable part sizes
+	// Build original content with variable part sizes (5MB + i*1KB)
 	var original []byte
 	partData := make(map[int][]byte) // partNum -> data
+	var partSizes []int
 	for i := 1; i <= numParts; i++ {
-		partSize := baseSize * i
+		partSize := baseSize + i*1024 // 5MB + i*1KB
+		partSizes = append(partSizes, partSize)
 		data := generateRandomData(t, partSize)
 		partData[i] = data
 		original = append(original, data...)
 	}
 	originalHash := hashData(original)
 
-	t.Logf("Total size: %d bytes", len(original))
+	t.Logf("Total size: %d bytes, part sizes: %v", len(original), partSizes)
 
-	key := setup.UniqueKey("multipart-ooo.bin")
+	key := setup.UniqueKey("multipart-s3ooo.bin")
 	setup.TrackKey(key)
 
 	// Create multipart upload
@@ -606,15 +630,21 @@ func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
 	}
 }
 
-// TestWorkflow_Multipart_TinyParts tests multipart upload with very small parts (1KB each).
-// All data fits in pendingPlain until CompleteMultipartUpload.
-// NOTE: This test uses parts smaller than 5MB and will fail on real S3.
-// Use TestWorkflow_Multipart_S3Compliant_* tests for real S3 testing.
-func TestWorkflow_Multipart_TinyParts(t *testing.T) {
-	setup := newTestOps(t)
+// TestWorkflow_Multipart_S3ManySmallParts tests multipart upload with many S3-compliant 5MB parts
+// using an 8MB chunk size, so each part is smaller than one chunk.
+// This tests the "many parts, all smaller than chunk" scenario with S3-compliant sizes.
+// With 8MB chunk and 5MB parts, data accumulates in pendingPlain across parts.
+func TestWorkflow_Multipart_S3ManySmallParts(t *testing.T) {
+	defer recoverTest(t)
+	// Use 8MB chunk size so 5MB parts are smaller than one chunk
+	chunkSize := 8 * 1024 * 1024
+	setup := newTestOpsWithChunkSize(t, chunkSize)
 
-	partSize := 1024 // 1KB - way smaller than 64KB chunk
-	numParts := 100  // 100KB total = 1.5 chunks
+	partSize := 5 * 1024 * 1024 // 5MB parts (62.5% of 8MB chunk)
+	numParts := 6               // 30MB total - exercises multiple chunk boundaries
+
+	t.Logf("Chunk size: %d bytes, Part size: %d bytes (%.1f%% of chunk)",
+		chunkSize, partSize, float64(partSize)/float64(chunkSize)*100)
 
 	// Build original content
 	var original []byte
@@ -624,7 +654,7 @@ func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 	}
 	originalHash := hashData(original)
 
-	key := setup.UniqueKey("multipart-tiny.bin")
+	key := setup.UniqueKey("multipart-s3manysmall.bin")
 	setup.TrackKey(key)
 
 	// Create multipart upload
@@ -678,30 +708,35 @@ func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 	}
 }
 
-// TestWorkflow_Multipart_LargeParts tests multipart upload with large parts (5 chunks each).
-// NOTE: This test uses parts smaller than 5MB and will fail on real S3.
-// Use TestWorkflow_Multipart_S3Compliant_* tests for real S3 testing.
-func TestWorkflow_Multipart_LargeParts(t *testing.T) {
+// TestWorkflow_Multipart_S3LargeParts tests multipart upload with S3-compliant large parts
+// plus a small final part. S3 allows the last part to be any size (< 5MB), so this tests
+// that the proxy properly buffers encrypted data until CompleteMultipartUpload.
+// Part sizes: 5MB+100KB, 5MB+200KB, 5MB+300KB, 1MB (small last part).
+func TestWorkflow_Multipart_S3LargeParts(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
-	partSize := types.ChunkSize * 5 // 320KB per part
-	numParts := 4                   // 1.28MB total
+	// Part sizes: 3 large parts (≥5MB) + 1 small last part (1MB)
+	// S3 allows final part to be any size
+	partSizes := []int{
+		5*1024*1024 + 100*1024, // Part 1: 5.1MB
+		5*1024*1024 + 200*1024, // Part 2: 5.2MB
+		5*1024*1024 + 300*1024, // Part 3: 5.3MB
+		1 * 1024 * 1024,        // Part 4: 1MB (small last part - S3 allows this)
+	}
 
 	// Build original content
 	var original []byte
-	for i := 1; i <= numParts; i++ {
-		partData := generateRandomData(t, partSize)
+	for _, size := range partSizes {
+		partData := generateRandomData(t, size)
 		original = append(original, partData...)
 	}
-	// Add a partial last part
-	lastPartSize := types.ChunkSize + 12345
-	lastPart := generateRandomData(t, lastPartSize)
-	original = append(original, lastPart...)
-	numParts++
 
 	originalHash := hashData(original)
 
-	key := setup.UniqueKey("multipart-large.bin")
+	t.Logf("Total size: %d bytes, part sizes: %v", len(original), partSizes)
+
+	key := setup.UniqueKey("multipart-s3large.bin")
 	setup.TrackKey(key)
 
 	// Create multipart upload
@@ -713,26 +748,20 @@ func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 	// Upload parts
 	var completedParts []types.CompletedPart
 	offset := 0
-	for partNum := 1; partNum <= numParts; partNum++ {
-		var size int
-		if partNum < numParts {
-			size = partSize
-		} else {
-			size = lastPartSize
-		}
+	for partNum, size := range partSizes {
 		partData := original[offset : offset+size]
-		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum+1, bytes.NewReader(partData), int64(len(partData)))
 		if err != nil {
-			t.Fatalf("UploadPart %d failed: %v", partNum, err)
+			t.Fatalf("UploadPart %d failed: %v", partNum+1, err)
 		}
 		completedParts = append(completedParts, types.CompletedPart{
-			PartNumber: partNum,
+			PartNumber: partNum + 1,
 			ETag:       etag,
 		})
 		offset += size
 	}
 
-	// Complete upload
+	// Complete upload - this should NOT fail with EntityTooSmall
 	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
@@ -766,6 +795,7 @@ func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 // Part size: 5MB + 1KB = 5,243,904 bytes = 80 chunks + 1024 bytes pending per part.
 // This exercises the pendingPlain buffering across parts while working with real S3.
 func TestWorkflow_Multipart_S3Compliant_WithBuffering(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
 	// 5MB + 1KB = 5,243,904 bytes
@@ -867,6 +897,7 @@ func TestWorkflow_Multipart_S3Compliant_WithBuffering(t *testing.T) {
 // S3-compliant variable-sized parts that each leave pending data.
 // Uses parts of 5MB+1KB, 5MB+2KB, 5MB+3KB, etc. to test different pending buffer sizes.
 func TestWorkflow_Multipart_S3Compliant_VariableWithPending(t *testing.T) {
+	defer recoverTest(t)
 	setup := newTestOps(t)
 
 	baseSize := 5 * 1024 * 1024 // 5MB base
@@ -955,6 +986,7 @@ func TestWorkflow_Multipart_S3Compliant_VariableWithPending(t *testing.T) {
 // - Part 3: 5MB → pending buffer has 7MB (no complete chunk yet)
 // - CompleteMultipartUpload: flush remaining 7MB as final chunk
 func TestWorkflow_Multipart_S3Compliant_LargeChunk(t *testing.T) {
+	defer recoverTest(t)
 	// 8MB chunk size
 	chunkSize := 8 * 1024 * 1024
 	setup := newTestOpsWithChunkSize(t, chunkSize)
@@ -1050,4 +1082,334 @@ func TestWorkflow_Multipart_S3Compliant_LargeChunk(t *testing.T) {
 			t.Errorf("range SHA256 mismatch")
 		}
 	})
+}
+
+// TestWorkflow_Multipart_SmallLastPart tests that a small final part (< 5MB) works correctly.
+// This verifies the proxy properly buffers data to ensure S3 compliance.
+// S3 allows the final part to be any size, but non-final parts must be ≥5MB.
+func TestWorkflow_Multipart_SmallLastPart(t *testing.T) {
+	defer recoverTest(t)
+	setup := newTestOps(t)
+
+	// 3 large parts (5MB each) + 1 small last part (1MB)
+	partSizes := []int{
+		5 * 1024 * 1024, // Part 1: 5MB
+		5 * 1024 * 1024, // Part 2: 5MB
+		5 * 1024 * 1024, // Part 3: 5MB
+		1 * 1024 * 1024, // Part 4: 1MB (small last part - S3 allows this)
+	}
+
+	// Build original content
+	var original []byte
+	for _, size := range partSizes {
+		original = append(original, generateRandomData(t, size)...)
+	}
+	originalHash := hashData(original)
+
+	t.Logf("Total size: %d bytes, part sizes: %v", len(original), partSizes)
+
+	key := setup.UniqueKey("multipart-small-last.bin")
+	setup.TrackKey(key)
+
+	// Create multipart upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum, size := range partSizes {
+		partData := original[offset : offset+size]
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum+1, bytes.NewReader(partData), int64(size))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum+1, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{PartNumber: partNum + 1, ETag: etag})
+		offset += size
+	}
+
+	// Complete upload - this should NOT fail with EntityTooSmall
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify data integrity
+	reader, _, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, _ := io.ReadAll(reader)
+	if len(retrieved) != len(original) {
+		t.Errorf("size mismatch: got %d, want %d", len(retrieved), len(original))
+	}
+
+	if hashData(retrieved) != originalHash {
+		t.Errorf("SHA256 mismatch after small last part upload")
+		findFirstMismatch(t, original, retrieved)
+	}
+}
+
+// TestWorkflow_Multipart_SmallMiddlePart tests that a small middle part (< 5MB) works correctly.
+// This verifies the proxy properly buffers data when a small part is NOT the final part.
+// S3 requires non-final parts to be ≥5MB, so the proxy must accumulate until reaching that threshold.
+func TestWorkflow_Multipart_SmallMiddlePart(t *testing.T) {
+	defer recoverTest(t)
+	setup := newTestOps(t)
+
+	// 1 large part, 1 small middle part, 2 large parts
+	// The small part (1MB) is NOT the final part - this tests buffering for non-final small parts
+	partSizes := []int{
+		5 * 1024 * 1024, // Part 1: 5MB
+		1 * 1024 * 1024, // Part 2: 1MB (small MIDDLE part - must be buffered)
+		5 * 1024 * 1024, // Part 3: 5MB
+		5 * 1024 * 1024, // Part 4: 5MB
+	}
+
+	// Build original content
+	var original []byte
+	for _, size := range partSizes {
+		original = append(original, generateRandomData(t, size)...)
+	}
+	originalHash := hashData(original)
+
+	t.Logf("Total size: %d bytes, part sizes: %v", len(original), partSizes)
+
+	key := setup.UniqueKey("multipart-small-middle.bin")
+	setup.TrackKey(key)
+
+	// Create multipart upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum, size := range partSizes {
+		partData := original[offset : offset+size]
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum+1, bytes.NewReader(partData), int64(size))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum+1, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{PartNumber: partNum + 1, ETag: etag})
+		offset += size
+	}
+
+	// Complete upload - this should NOT fail with EntityTooSmall
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify data integrity
+	reader, _, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, _ := io.ReadAll(reader)
+	if len(retrieved) != len(original) {
+		t.Errorf("size mismatch: got %d, want %d", len(retrieved), len(original))
+	}
+
+	if hashData(retrieved) != originalHash {
+		t.Errorf("SHA256 mismatch after small middle part upload")
+		findFirstMismatch(t, original, retrieved)
+	}
+}
+
+// TestWorkflow_Multipart_VerySmallLastPart tests with an even smaller final part (100KB).
+// This ensures the buffering logic handles very small final parts.
+func TestWorkflow_Multipart_VerySmallLastPart(t *testing.T) {
+	defer recoverTest(t)
+	setup := newTestOps(t)
+
+	// 2 large parts (5MB each) + 1 very small last part (100KB)
+	partSizes := []int{
+		5 * 1024 * 1024, // Part 1: 5MB
+		5 * 1024 * 1024, // Part 2: 5MB
+		100 * 1024,      // Part 3: 100KB (very small last part)
+	}
+
+	// Build original content
+	var original []byte
+	for _, size := range partSizes {
+		original = append(original, generateRandomData(t, size)...)
+	}
+	originalHash := hashData(original)
+
+	t.Logf("Total size: %d bytes, part sizes: %v", len(original), partSizes)
+
+	key := setup.UniqueKey("multipart-verysmall-last.bin")
+	setup.TrackKey(key)
+
+	// Create multipart upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum, size := range partSizes {
+		partData := original[offset : offset+size]
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum+1, bytes.NewReader(partData), int64(size))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum+1, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{PartNumber: partNum + 1, ETag: etag})
+		offset += size
+	}
+
+	// Complete upload
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify data integrity
+	reader, _, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, _ := io.ReadAll(reader)
+	if len(retrieved) != len(original) {
+		t.Errorf("size mismatch: got %d, want %d", len(retrieved), len(original))
+	}
+
+	if hashData(retrieved) != originalHash {
+		t.Errorf("SHA256 mismatch after very small last part upload")
+		findFirstMismatch(t, original, retrieved)
+	}
+}
+
+// TestWorkflow_Multipart_StrictMock_RejectsSmallParts tests that the strict mock backend
+// correctly rejects small non-final parts with EntityTooSmall error when buffering is disabled.
+func TestWorkflow_Multipart_StrictMock_RejectsSmallParts(t *testing.T) {
+	defer recoverTest(t)
+
+	// Create strict mock with 5MB minimum and NO Operations-level buffering
+	setup := newTestOpsWithStrictMockNoBuffering(t, 5*1024*1024)
+
+	// Part sizes: 5MB, 1MB (small middle part), 5MB
+	// Without buffering, the 1MB part should cause EntityTooSmall
+	partSizes := []int{
+		5 * 1024 * 1024, // Part 1: 5MB
+		1 * 1024 * 1024, // Part 2: 1MB (should fail)
+		5 * 1024 * 1024, // Part 3: 5MB
+	}
+
+	var original []byte
+	for _, size := range partSizes {
+		original = append(original, generateRandomData(t, size)...)
+	}
+
+	key := setup.UniqueKey("strict-mock-reject.bin")
+	setup.TrackKey(key)
+
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum, size := range partSizes {
+		partData := original[offset : offset+size]
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum+1, bytes.NewReader(partData), int64(size))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum+1, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{PartNumber: partNum + 1, ETag: etag})
+		offset += size
+	}
+
+	// Complete upload should FAIL with EntityTooSmall
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
+	if err == nil {
+		t.Fatal("CompleteMultipartUpload should have failed with EntityTooSmall")
+	}
+
+	// Verify the error is EntityTooSmall
+	if !strings.Contains(err.Error(), "EntityTooSmall") && !strings.Contains(err.Error(), "too small") {
+		t.Errorf("Expected EntityTooSmall error, got: %v", err)
+	}
+
+	t.Logf("Correctly rejected with error: %v", err)
+}
+
+// TestWorkflow_Multipart_StrictMock_PassesWithBuffering tests that small parts work
+// with a strict mock when Operations-level buffering is enabled (default behavior).
+// The buffering accumulates data until it reaches minPartSize before uploading.
+func TestWorkflow_Multipart_StrictMock_PassesWithBuffering(t *testing.T) {
+	defer recoverTest(t)
+
+	// Create strict mock with 5MB minimum, but WITH Operations-level buffering (default)
+	setup := newTestOpsWithStrictMock(t, 5*1024*1024)
+
+	// Same part sizes as the rejection test
+	partSizes := []int{
+		5 * 1024 * 1024, // Part 1: 5MB
+		1 * 1024 * 1024, // Part 2: 1MB (will be buffered)
+		5 * 1024 * 1024, // Part 3: 5MB
+	}
+
+	var original []byte
+	for _, size := range partSizes {
+		original = append(original, generateRandomData(t, size)...)
+	}
+	originalHash := hashData(original)
+
+	key := setup.UniqueKey("strict-mock-pass.bin")
+	setup.TrackKey(key)
+
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload parts
+	var completedParts []types.CompletedPart
+	offset := 0
+	for partNum, size := range partSizes {
+		partData := original[offset : offset+size]
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum+1, bytes.NewReader(partData), int64(size))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum+1, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{PartNumber: partNum + 1, ETag: etag})
+		offset += size
+	}
+
+	// Complete upload should SUCCEED because buffering prevents small parts
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Verify data integrity
+	reader, _, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	defer reader.Close()
+
+	retrieved, _ := io.ReadAll(reader)
+	if hashData(retrieved) != originalHash {
+		t.Errorf("SHA256 mismatch")
+		findFirstMismatch(t, original, retrieved)
+	}
+
+	t.Log("Passed with buffering enabled - small parts were accumulated before upload")
 }

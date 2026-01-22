@@ -1,7 +1,10 @@
 // Package types defines shared constants and types used across the s3lockbox proxy.
 package types
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Encryption constants
 const (
@@ -130,6 +133,11 @@ var (
 		Message:    "The request signature does not match",
 		HTTPStatus: 403,
 	}
+	ErrEntityTooSmall = &ProxyError{
+		Code:       "EntityTooSmall",
+		Message:    "Your proposed upload is smaller than the minimum allowed size",
+		HTTPStatus: 400,
+	}
 )
 
 // NewProxyError creates a new ProxyError with a cause.
@@ -139,5 +147,14 @@ func NewProxyError(base *ProxyError, cause error) *ProxyError {
 		Message:    base.Message,
 		HTTPStatus: base.HTTPStatus,
 		Cause:      cause,
+	}
+}
+
+// NewEntityTooSmallError creates an EntityTooSmall error with part details.
+func NewEntityTooSmallError(partNumber int, partSize int, minSize int) *ProxyError {
+	return &ProxyError{
+		Code:       "EntityTooSmall",
+		Message:    fmt.Sprintf("Part %d is too small (%d bytes, minimum %d bytes)", partNumber, partSize, minSize),
+		HTTPStatus: 400,
 	}
 }

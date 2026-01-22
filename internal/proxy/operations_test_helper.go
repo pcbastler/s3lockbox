@@ -114,9 +114,9 @@ func newTestOps(t *testing.T) *testOpsSetup {
 	ctx := context.Background()
 
 	if cfg != nil && cfg.useRealS3 {
-		return newRealS3TestOps(t, ctx, cfg, 0)
+		return newRealS3TestOps(t, ctx, cfg, 0, 0)
 	}
-	return newMockTestOps(t, ctx, 0)
+	return newMockTestOps(t, ctx, 0, 0)
 }
 
 // newTestOpsWithChunkSize creates Operations with a custom chunk size.
@@ -128,14 +128,133 @@ func newTestOpsWithChunkSize(t *testing.T, chunkSize int) *testOpsSetup {
 	ctx := context.Background()
 
 	if cfg != nil && cfg.useRealS3 {
-		return newRealS3TestOps(t, ctx, cfg, chunkSize)
+		return newRealS3TestOps(t, ctx, cfg, chunkSize, 0)
 	}
-	return newMockTestOps(t, ctx, chunkSize)
+	return newMockTestOps(t, ctx, chunkSize, 0)
+}
+
+// newTestOpsWithMinPartSize creates Operations with a custom minimum part size.
+// Use this to test the minPartSize buffering logic with smaller thresholds.
+// If minPartSize is 0, uses the default (5MB).
+func newTestOpsWithMinPartSize(t *testing.T, minPartSize int) *testOpsSetup {
+	t.Helper()
+
+	cfg := getTestConfig()
+	ctx := context.Background()
+
+	if cfg != nil && cfg.useRealS3 {
+		return newRealS3TestOps(t, ctx, cfg, 0, minPartSize)
+	}
+	return newMockTestOps(t, ctx, 0, minPartSize)
+}
+
+// newTestOpsWithStrictMock creates Operations with a strict mock backend that enforces
+// minimum part size at the backend level (like real S3). The Operations layer minPartSize
+// is set to 0 to disable buffering, so raw parts go directly to the mock backend.
+// Use this to verify the buffering logic by testing that it prevents EntityTooSmall errors.
+func newTestOpsWithStrictMock(t *testing.T, mockMinPartSize int) *testOpsSetup {
+	t.Helper()
+
+	cfg := getTestConfig()
+	if cfg != nil && cfg.useRealS3 {
+		t.Skip("Skipping strict mock test when running against real S3")
+	}
+
+	ctx := context.Background()
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	pathCrypto, err := crypto.NewPathEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create path encryptor: %v", err)
+	}
+
+	contentCrypto, err := crypto.NewContentEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create content encryptor: %v", err)
+	}
+
+	metaCrypto, err := crypto.NewMetadataEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create metadata encryptor: %v", err)
+	}
+
+	// Create strict mock backend that enforces minimum part size
+	mockBackend := backend.NewMockS3BackendWithMinPartSize(mockMinPartSize)
+	mockBackend.CreateBucket("test")
+
+	// Create Operations with default minPartSize (5MB) - the buffering should prevent
+	// small parts from reaching the backend
+	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
+
+	return &testOpsSetup{
+		Ops:       ops,
+		Backend:   mockBackend,
+		Ctx:       ctx,
+		Bucket:    "test",
+		UseRealS3: false,
+		t:         t,
+	}
+}
+
+// newTestOpsWithStrictMockNoBuffering creates Operations with a strict mock backend
+// and DISABLES the Operations-level buffering (minPartSize=0). This allows testing
+// that the mock correctly rejects small parts when buffering is disabled.
+func newTestOpsWithStrictMockNoBuffering(t *testing.T, mockMinPartSize int) *testOpsSetup {
+	t.Helper()
+
+	cfg := getTestConfig()
+	if cfg != nil && cfg.useRealS3 {
+		t.Skip("Skipping strict mock test when running against real S3")
+	}
+
+	ctx := context.Background()
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	pathCrypto, err := crypto.NewPathEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create path encryptor: %v", err)
+	}
+
+	contentCrypto, err := crypto.NewContentEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create content encryptor: %v", err)
+	}
+
+	metaCrypto, err := crypto.NewMetadataEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create metadata encryptor: %v", err)
+	}
+
+	// Create strict mock backend that enforces minimum part size
+	mockBackend := backend.NewMockS3BackendWithMinPartSize(mockMinPartSize)
+	mockBackend.CreateBucket("test")
+
+	// Create Operations with minPartSize=0 to DISABLE buffering
+	// This allows small parts to reach the backend and trigger EntityTooSmall
+	ops := NewOperationsWithMinPartSize(mockBackend, pathCrypto, contentCrypto, metaCrypto, 0)
+
+	return &testOpsSetup{
+		Ops:       ops,
+		Backend:   mockBackend,
+		Ctx:       ctx,
+		Bucket:    "test",
+		UseRealS3: false,
+		t:         t,
+	}
 }
 
 // newMockTestOps creates Operations using the mock backend.
 // If chunkSize is 0, uses the default chunk size.
-func newMockTestOps(t *testing.T, ctx context.Context, chunkSize int) *testOpsSetup {
+// If minPartSize is 0, uses the default (5MB).
+func newMockTestOps(t *testing.T, ctx context.Context, chunkSize int, minPartSize int) *testOpsSetup {
 	t.Helper()
 
 	key := make([]byte, 32)
@@ -166,7 +285,12 @@ func newMockTestOps(t *testing.T, ctx context.Context, chunkSize int) *testOpsSe
 	mockBackend := backend.NewMockS3Backend()
 	mockBackend.CreateBucket("test")
 
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
+	var ops *Operations
+	if minPartSize > 0 {
+		ops = NewOperationsWithMinPartSize(mockBackend, pathCrypto, contentCrypto, metaCrypto, minPartSize)
+	} else {
+		ops = NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
+	}
 
 	return &testOpsSetup{
 		Ops:       ops,
@@ -180,12 +304,16 @@ func newMockTestOps(t *testing.T, ctx context.Context, chunkSize int) *testOpsSe
 
 // newRealS3TestOps creates Operations using a real S3 backend.
 // If chunkSize is 0, uses the default chunk size.
-func newRealS3TestOps(t *testing.T, ctx context.Context, cfg *testBackendConfig, chunkSize int) *testOpsSetup {
+// If minPartSize is 0, uses the default (5MB).
+func newRealS3TestOps(t *testing.T, ctx context.Context, cfg *testBackendConfig, chunkSize int, minPartSize int) *testOpsSetup {
 	t.Helper()
 
 	t.Logf("Using real S3 backend: endpoint=%s bucket=%s", cfg.endpoint, cfg.bucket)
 	if chunkSize > 0 {
 		t.Logf("Using custom chunk size: %d bytes", chunkSize)
+	}
+	if minPartSize > 0 {
+		t.Logf("Using custom min part size: %d bytes", minPartSize)
 	}
 
 	backendCfg := &config.BackendConfig{
@@ -226,7 +354,12 @@ func newRealS3TestOps(t *testing.T, ctx context.Context, cfg *testBackendConfig,
 		t.Fatalf("failed to create metadata encryptor: %v", err)
 	}
 
-	ops := NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)
+	var ops *Operations
+	if minPartSize > 0 {
+		ops = NewOperationsWithMinPartSize(s3Backend, pathCrypto, contentCrypto, metaCrypto, minPartSize)
+	} else {
+		ops = NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)
+	}
 
 	setup := &testOpsSetup{
 		Ops:       ops,
@@ -276,6 +409,14 @@ func (s *testOpsSetup) UniqueKey(base string) string {
 	return fmt.Sprintf("test/%x/%s", h[:4], base)
 }
 
+// SkipIfRealS3 skips the test if running against real S3.
+// Use this for tests that cannot work with real S3 (e.g., <5MB parts).
+func (s *testOpsSetup) SkipIfRealS3(reason string) {
+	if s.UseRealS3 {
+		s.t.Skipf("Skipping on real S3: %s", reason)
+	}
+}
+
 // =============================================================================
 // Shared Test Utilities
 // =============================================================================
@@ -294,6 +435,14 @@ func generateRandomData(t *testing.T, size int) []byte {
 		t.Fatalf("failed to generate random data: %v", err)
 	}
 	return data
+}
+
+// recoverTest should be deferred at the start of tests to catch panics and mark them as failures.
+func recoverTest(t *testing.T) {
+	t.Helper()
+	if r := recover(); r != nil {
+		t.Fatalf("test panicked: %v", r)
+	}
 }
 
 // findFirstMismatch locates and reports the first byte difference for debugging.

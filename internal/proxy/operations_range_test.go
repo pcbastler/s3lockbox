@@ -45,9 +45,20 @@ func setupRangeTest(t *testing.T, key string, size int) *rangeTestSetup {
 
 // setupMultipartRangeTest creates a multipart uploaded file for range testing
 func setupMultipartRangeTest(t *testing.T, key string, partSizes []int) *rangeTestSetup {
+	return setupMultipartRangeTestWithChunkSize(t, key, partSizes, 0)
+}
+
+// setupMultipartRangeTestWithChunkSize creates a multipart uploaded file with custom chunk size.
+// Use chunkSize=0 for default chunk size, or a larger value (e.g., 8MB) to test parts < chunk.
+func setupMultipartRangeTestWithChunkSize(t *testing.T, key string, partSizes []int, chunkSize int) *rangeTestSetup {
 	t.Helper()
 
-	base := newTestOps(t)
+	var base *testOpsSetup
+	if chunkSize > 0 {
+		base = newTestOpsWithChunkSize(t, chunkSize)
+	} else {
+		base = newTestOps(t)
+	}
 	uniqueKey := base.UniqueKey(key)
 	base.TrackKey(uniqueKey)
 
@@ -96,9 +107,19 @@ func setupMultipartRangeTest(t *testing.T, key string, partSizes []int) *rangeTe
 
 // setupMultipartOutOfOrderTest creates a multipart upload with shuffled part order
 func setupMultipartOutOfOrderTest(t *testing.T, key string, partSizes []int, seed int64) *rangeTestSetup {
+	return setupMultipartOutOfOrderTestWithChunkSize(t, key, partSizes, seed, 0)
+}
+
+// setupMultipartOutOfOrderTestWithChunkSize creates a multipart upload with shuffled order and custom chunk size
+func setupMultipartOutOfOrderTestWithChunkSize(t *testing.T, key string, partSizes []int, seed int64, chunkSize int) *rangeTestSetup {
 	t.Helper()
 
-	base := newTestOps(t)
+	var base *testOpsSetup
+	if chunkSize > 0 {
+		base = newTestOpsWithChunkSize(t, chunkSize)
+	} else {
+		base = newTestOps(t)
+	}
 	uniqueKey := base.UniqueKey(key)
 	base.TrackKey(uniqueKey)
 
@@ -253,6 +274,7 @@ func (s *rangeTestSetup) verifyFullGet(t *testing.T, testName string) {
 // =============================================================================
 
 func TestRange_SimplePut_GetComplete(t *testing.T) {
+	defer recoverTest(t)
 	sizes := []int{
 		0,                          // empty
 		100,                        // tiny
@@ -274,6 +296,7 @@ func TestRange_SimplePut_GetComplete(t *testing.T) {
 }
 
 func TestRange_SimplePut_SplitHalf(t *testing.T) {
+	defer recoverTest(t)
 	sizes := []int{
 		100,
 		types.ChunkSize,
@@ -298,6 +321,7 @@ func TestRange_SimplePut_SplitHalf(t *testing.T) {
 }
 
 func TestRange_SimplePut_ChunkBoundaries(t *testing.T) {
+	defer recoverTest(t)
 	// Create a 5-chunk file for testing
 	size := types.ChunkSize*5 + 12345
 	s := setupRangeTest(t, "chunk-boundaries.bin", size)
@@ -356,6 +380,7 @@ func TestRange_SimplePut_ChunkBoundaries(t *testing.T) {
 }
 
 func TestRange_SimplePut_OutOfBounds(t *testing.T) {
+	defer recoverTest(t)
 	size := types.ChunkSize*3 + 5000
 	s := setupRangeTest(t, "out-of-bounds.bin", size)
 
@@ -383,30 +408,36 @@ func TestRange_SimplePut_OutOfBounds(t *testing.T) {
 }
 
 // =============================================================================
-// Multipart 32KB Range Tests
+// Multipart Small Parts Range Tests (5MB parts with 8MB chunks)
+// These tests use parts smaller than chunk size to test buffering behavior.
+// Using 8MB chunk size so 5MB parts are ~62.5% of a chunk (similar ratio as 32KB/64KB).
 // =============================================================================
 
-func TestRange_Multipart32KB_GetComplete(t *testing.T) {
-	partSize := 32 * 1024
-	numParts := 10
+func TestRange_MultipartSmallParts_GetComplete(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 8 * 1024 * 1024 // 8MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts (smaller than chunk)
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp32kb-complete.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-small-complete.bin", partSizes, chunkSize)
 	s.verifyFullGet(t, "full_get")
 }
 
-func TestRange_Multipart32KB_SplitHalf(t *testing.T) {
-	partSize := 32 * 1024
-	numParts := 10
+func TestRange_MultipartSmallParts_SplitHalf(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 8 * 1024 * 1024 // 8MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp32kb-split.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-small-split.bin", partSizes, chunkSize)
 	size := len(s.original)
 	half := int64(size / 2)
 
@@ -419,15 +450,17 @@ func TestRange_Multipart32KB_SplitHalf(t *testing.T) {
 	})
 }
 
-func TestRange_Multipart32KB_ChunkBoundaries(t *testing.T) {
-	partSize := 32 * 1024
-	numParts := 10
+func TestRange_MultipartSmallParts_ChunkBoundaries(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 8 * 1024 * 1024 // 8MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp32kb-boundaries.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-small-boundaries.bin", partSizes, chunkSize)
 	size := len(s.original)
 
 	tests := []struct {
@@ -435,20 +468,20 @@ func TestRange_Multipart32KB_ChunkBoundaries(t *testing.T) {
 		start int64
 		end   int64
 	}{
-		// Part boundaries (32KB)
+		// Part boundaries (5MB)
 		{"first_part", 0, int64(partSize - 1)},
 		{"second_part", int64(partSize), int64(partSize*2 - 1)},
-		{"cross_part_boundary", int64(partSize - 100), int64(partSize + 100)},
+		{"cross_part_boundary", int64(partSize - 1000), int64(partSize + 1000)},
 
-		// Chunk boundaries (64KB = 2 parts)
-		{"first_chunk", 0, int64(types.ChunkSize - 1)},
-		{"cross_chunk_boundary", int64(types.ChunkSize - 50), int64(types.ChunkSize + 50)},
+		// Chunk boundaries (8MB > part size)
+		{"first_chunk", 0, int64(chunkSize - 1)},
+		{"cross_chunk_boundary", int64(chunkSize - 1000), int64(chunkSize + 1000)},
 
 		// Bigger than chunk
-		{"bigger_than_chunk", int64(partSize), int64(partSize + types.ChunkSize + 1000)},
+		{"bigger_than_chunk", int64(partSize), int64(partSize + chunkSize + 1000)},
 
 		// Smaller than chunk but crossing
-		{"smaller_crossing", int64(types.ChunkSize - 1000), int64(types.ChunkSize + 1000)},
+		{"smaller_crossing", int64(chunkSize - 10000), int64(chunkSize + 10000)},
 
 		// Full file
 		{"full_file", 0, int64(size - 1)},
@@ -462,30 +495,36 @@ func TestRange_Multipart32KB_ChunkBoundaries(t *testing.T) {
 }
 
 // =============================================================================
-// Multipart 48KB Range Tests
+// Multipart Misaligned Parts Range Tests (5MB parts with 7MB chunks)
+// These tests use parts that don't align with chunk boundaries.
+// Using 7MB chunk size so 5MB parts create interesting misalignment (5/7 ≈ 71.4%).
 // =============================================================================
 
-func TestRange_Multipart48KB_GetComplete(t *testing.T) {
-	partSize := 48 * 1024
-	numParts := 12
+func TestRange_MultipartMisaligned_GetComplete(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 7 * 1024 * 1024 // 7MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts (misaligned with chunks)
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp48kb-complete.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-misaligned-complete.bin", partSizes, chunkSize)
 	s.verifyFullGet(t, "full_get")
 }
 
-func TestRange_Multipart48KB_SplitHalf(t *testing.T) {
-	partSize := 48 * 1024
-	numParts := 12
+func TestRange_MultipartMisaligned_SplitHalf(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 7 * 1024 * 1024 // 7MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp48kb-split.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-misaligned-split.bin", partSizes, chunkSize)
 	size := len(s.original)
 	half := int64(size / 2)
 
@@ -498,15 +537,17 @@ func TestRange_Multipart48KB_SplitHalf(t *testing.T) {
 	})
 }
 
-func TestRange_Multipart48KB_ChunkBoundaries(t *testing.T) {
-	partSize := 48 * 1024
-	numParts := 12
+func TestRange_MultipartMisaligned_ChunkBoundaries(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 7 * 1024 * 1024 // 7MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp48kb-boundaries.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-misaligned-boundaries.bin", partSizes, chunkSize)
 	size := len(s.original)
 
 	tests := []struct {
@@ -514,19 +555,19 @@ func TestRange_Multipart48KB_ChunkBoundaries(t *testing.T) {
 		start int64
 		end   int64
 	}{
-		// Part boundaries (48KB)
+		// Part boundaries (5MB)
 		{"first_part", 0, int64(partSize - 1)},
-		{"cross_part_1_2", int64(partSize - 100), int64(partSize + 100)},
+		{"cross_part_1_2", int64(partSize - 1000), int64(partSize + 1000)},
 
-		// Chunk boundaries don't align with 48KB parts
-		{"chunk_0", 0, int64(types.ChunkSize - 1)},
-		{"cross_chunk_0_1", int64(types.ChunkSize - 500), int64(types.ChunkSize + 500)},
+		// Chunk boundaries (7MB) don't align with 5MB parts
+		{"chunk_0", 0, int64(chunkSize - 1)},
+		{"cross_chunk_0_1", int64(chunkSize - 5000), int64(chunkSize + 5000)},
 
-		// 48KB is 0.75 chunks - interesting boundary cases
-		{"three_parts_two_chunks", 0, int64(partSize*3 - 1)}, // 144KB = 2.25 chunks
+		// Multiple parts spanning chunk boundaries
+		{"three_parts", 0, int64(partSize*3 - 1)}, // 15MB ≈ 2.14 chunks
 
 		// Arbitrary ranges
-		{"arbitrary_large", int64(partSize * 2), int64(partSize*8 + 5000)},
+		{"arbitrary_large", int64(partSize), int64(partSize*3 + 50000)},
 
 		// Full file
 		{"full_file", 0, int64(size - 1)},
@@ -540,30 +581,35 @@ func TestRange_Multipart48KB_ChunkBoundaries(t *testing.T) {
 }
 
 // =============================================================================
-// Multipart Variable Size Range Tests (i * 8KB)
+// Multipart Variable Size Range Tests (5MB + i*1KB)
+// Tests multipart with S3-compliant variable-sized parts.
 // =============================================================================
 
-func TestRange_MultipartVariable_GetComplete(t *testing.T) {
-	baseSize := 8 * 1024
-	numParts := 40
+func TestRange_MultipartS3Variable_GetComplete(t *testing.T) {
+	defer recoverTest(t)
+	baseSize := 5 * 1024 * 1024 // 5MB base
+	increment := 1024           // 1KB increment
+	numParts := 4               // Keep reasonable for testing
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
-	s := setupMultipartRangeTest(t, "mp-var-complete.bin", partSizes)
+	s := setupMultipartRangeTest(t, "mp-s3var-complete.bin", partSizes)
 	s.verifyFullGet(t, "full_get")
 }
 
-func TestRange_MultipartVariable_SplitHalf(t *testing.T) {
-	baseSize := 8 * 1024
-	numParts := 40
+func TestRange_MultipartS3Variable_SplitHalf(t *testing.T) {
+	defer recoverTest(t)
+	baseSize := 5 * 1024 * 1024
+	increment := 1024
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
-	s := setupMultipartRangeTest(t, "mp-var-split.bin", partSizes)
+	s := setupMultipartRangeTest(t, "mp-s3var-split.bin", partSizes)
 	size := len(s.original)
 	half := int64(size / 2)
 
@@ -576,15 +622,17 @@ func TestRange_MultipartVariable_SplitHalf(t *testing.T) {
 	})
 }
 
-func TestRange_MultipartVariable_ChunkBoundaries(t *testing.T) {
-	baseSize := 8 * 1024
-	numParts := 40
+func TestRange_MultipartS3Variable_ChunkBoundaries(t *testing.T) {
+	defer recoverTest(t)
+	baseSize := 5 * 1024 * 1024
+	increment := 1024
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
-	s := setupMultipartRangeTest(t, "mp-var-boundaries.bin", partSizes)
+	s := setupMultipartRangeTest(t, "mp-s3var-boundaries.bin", partSizes)
 	size := len(s.original)
 
 	// Calculate some part offsets for interesting tests
@@ -601,23 +649,23 @@ func TestRange_MultipartVariable_ChunkBoundaries(t *testing.T) {
 		start int64
 		end   int64
 	}{
-		// First few parts (small)
-		{"first_part_8KB", 0, int64(partOffsets[1] - 1)},
-		{"parts_1_2_3", 0, int64(partOffsets[3] - 1)}, // 8+16+24 = 48KB
+		// First part
+		{"first_part", 0, int64(partOffsets[1] - 1)},
+		{"first_two_parts", 0, int64(partOffsets[2] - 1)},
 
-		// Middle parts (medium)
-		{"part_20_160KB", int64(partOffsets[19]), int64(partOffsets[20] - 1)},
+		// Middle part
+		{"middle_part", int64(partOffsets[1]), int64(partOffsets[2] - 1)},
 
-		// Last parts (large)
-		{"last_part_320KB", int64(partOffsets[39]), int64(partOffsets[40] - 1)},
+		// Last part
+		{"last_part", int64(partOffsets[numParts-1]), int64(partOffsets[numParts] - 1)},
 
-		// Chunk boundaries
+		// Chunk boundaries (64KB default)
 		{"chunk_0", 0, int64(types.ChunkSize - 1)},
 		{"chunk_1", int64(types.ChunkSize), int64(types.ChunkSize*2 - 1)},
 		{"cross_chunk_0_1", int64(types.ChunkSize - 1000), int64(types.ChunkSize + 1000)},
 
-		// Large ranges spanning many chunks
-		{"span_10_chunks", int64(types.ChunkSize * 5), int64(types.ChunkSize*15 - 1)},
+		// Cross part boundaries
+		{"cross_part_1_2", int64(partOffsets[1] - 10000), int64(partOffsets[1] + 10000)},
 
 		// Arbitrary ranges
 		{"arbitrary_1MB", int64(size / 4), int64(size/4 + 1024*1024)},
@@ -642,15 +690,17 @@ func TestRange_MultipartVariable_ChunkBoundaries(t *testing.T) {
 	}
 }
 
-func TestRange_MultipartVariable_OutOfBounds(t *testing.T) {
-	baseSize := 8 * 1024
-	numParts := 40
+func TestRange_MultipartS3Variable_OutOfBounds(t *testing.T) {
+	defer recoverTest(t)
+	baseSize := 5 * 1024 * 1024
+	increment := 1024
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
-	s := setupMultipartRangeTest(t, "mp-var-oob.bin", partSizes)
+	s := setupMultipartRangeTest(t, "mp-s3var-oob.bin", partSizes)
 	size := len(s.original)
 
 	tests := []struct {
@@ -670,31 +720,35 @@ func TestRange_MultipartVariable_OutOfBounds(t *testing.T) {
 }
 
 // =============================================================================
-// Multipart Out-of-Order Upload Range Tests
+// Multipart Out-of-Order Upload Range Tests (S3-compliant 5MB+ parts)
 // =============================================================================
 
-func TestRange_MultipartOutOfOrder_GetComplete(t *testing.T) {
-	baseSize := 8 * 1024
-	numParts := 40
+func TestRange_MultipartS3OutOfOrder_GetComplete(t *testing.T) {
+	defer recoverTest(t)
+	baseSize := 5 * 1024 * 1024 // 5MB base
+	increment := 1024           // 1KB increment
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
 	// Setup with shuffled upload order
-	s := setupMultipartOutOfOrderTest(t, "mp-ooo-complete.bin", partSizes, 12345)
+	s := setupMultipartOutOfOrderTest(t, "mp-s3ooo-complete.bin", partSizes, 12345)
 	s.verifyFullGet(t, "full_get")
 }
 
-func TestRange_MultipartOutOfOrder_SplitHalf(t *testing.T) {
-	baseSize := 8 * 1024
-	numParts := 40
+func TestRange_MultipartS3OutOfOrder_SplitHalf(t *testing.T) {
+	defer recoverTest(t)
+	baseSize := 5 * 1024 * 1024
+	increment := 1024
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
-	s := setupMultipartOutOfOrderTest(t, "mp-ooo-split.bin", partSizes, 54321)
+	s := setupMultipartOutOfOrderTest(t, "mp-s3ooo-split.bin", partSizes, 54321)
 	size := len(s.original)
 	half := int64(size / 2)
 
@@ -707,15 +761,17 @@ func TestRange_MultipartOutOfOrder_SplitHalf(t *testing.T) {
 	})
 }
 
-func TestRange_MultipartOutOfOrder_ChunkBoundaries(t *testing.T) {
-	baseSize := 8 * 1024
-	numParts := 40
+func TestRange_MultipartS3OutOfOrder_ChunkBoundaries(t *testing.T) {
+	defer recoverTest(t)
+	baseSize := 5 * 1024 * 1024
+	increment := 1024
+	numParts := 4
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
-	s := setupMultipartOutOfOrderTest(t, "mp-ooo-boundaries.bin", partSizes, 99999)
+	s := setupMultipartOutOfOrderTest(t, "mp-s3ooo-boundaries.bin", partSizes, 99999)
 	size := len(s.original)
 
 	tests := []struct {
@@ -726,7 +782,7 @@ func TestRange_MultipartOutOfOrder_ChunkBoundaries(t *testing.T) {
 		// Various chunk boundaries
 		{"chunk_0", 0, int64(types.ChunkSize - 1)},
 		{"cross_chunk_0_1", int64(types.ChunkSize - 500), int64(types.ChunkSize + 500)},
-		{"cross_multiple", int64(types.ChunkSize * 3), int64(types.ChunkSize*7 + 5000)},
+		{"cross_multiple_chunks", int64(types.ChunkSize * 3), int64(types.ChunkSize*7 + 5000)},
 
 		// Bigger than chunk
 		{"bigger_than_2_chunks", 1000, int64(types.ChunkSize*2 + 1000)},
@@ -746,30 +802,35 @@ func TestRange_MultipartOutOfOrder_ChunkBoundaries(t *testing.T) {
 }
 
 // =============================================================================
-// Multipart Tiny Parts Range Tests (1KB each)
+// Multipart Many Small Parts Range Tests (5MB each with 8MB chunks)
+// Tests many parts that are each smaller than the chunk size.
 // =============================================================================
 
-func TestRange_MultipartTiny_GetComplete(t *testing.T) {
-	partSize := 1024
-	numParts := 100
+func TestRange_MultipartManySmall_GetComplete(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 8 * 1024 * 1024 // 8MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts (smaller than chunk)
+	numParts := 6                // 30MB total
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp-tiny-complete.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-many-small-complete.bin", partSizes, chunkSize)
 	s.verifyFullGet(t, "full_get")
 }
 
-func TestRange_MultipartTiny_SplitHalf(t *testing.T) {
-	partSize := 1024
-	numParts := 100
+func TestRange_MultipartManySmall_SplitHalf(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 8 * 1024 * 1024 // 8MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts
+	numParts := 6
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp-tiny-split.bin", partSizes)
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-many-small-split.bin", partSizes, chunkSize)
 	size := len(s.original)
 	half := int64(size / 2)
 
@@ -782,32 +843,34 @@ func TestRange_MultipartTiny_SplitHalf(t *testing.T) {
 	})
 }
 
-func TestRange_MultipartTiny_ChunkBoundaries(t *testing.T) {
-	partSize := 1024
-	numParts := 100
+func TestRange_MultipartManySmall_ChunkBoundaries(t *testing.T) {
+	defer recoverTest(t)
+	chunkSize := 8 * 1024 * 1024 // 8MB chunks
+	partSize := 5 * 1024 * 1024  // 5MB parts
+	numParts := 6
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
 		partSizes[i] = partSize
 	}
 
-	s := setupMultipartRangeTest(t, "mp-tiny-boundaries.bin", partSizes)
-	size := len(s.original) // 100KB
+	s := setupMultipartRangeTestWithChunkSize(t, "mp-many-small-boundaries.bin", partSizes, chunkSize)
+	size := len(s.original) // 30MB
 
 	tests := []struct {
 		name  string
 		start int64
 		end   int64
 	}{
-		// Part boundaries (1KB)
+		// Part boundaries (5MB)
 		{"first_part", 0, int64(partSize - 1)},
-		{"cross_parts", int64(partSize - 100), int64(partSize + 100)},
+		{"cross_parts", int64(partSize - 10000), int64(partSize + 10000)},
 
-		// Chunk boundary (64KB = 64 parts)
-		{"chunk_0", 0, int64(types.ChunkSize - 1)},
-		{"cross_chunk", int64(types.ChunkSize - 500), int64(types.ChunkSize + 500)},
+		// Chunk boundary (8MB)
+		{"chunk_0", 0, int64(chunkSize - 1)},
+		{"cross_chunk", int64(chunkSize - 5000), int64(chunkSize + 5000)},
 
-		// Into second chunk (partial)
-		{"second_chunk_partial", int64(types.ChunkSize), int64(size - 1)},
+		// Parts don't align with chunks - interesting boundaries
+		{"second_chunk", int64(chunkSize), int64(chunkSize*2 - 1)},
 
 		// Full file
 		{"full_file", 0, int64(size - 1)},
@@ -821,22 +884,24 @@ func TestRange_MultipartTiny_ChunkBoundaries(t *testing.T) {
 }
 
 // =============================================================================
-// Multipart Large Parts Range Tests (5 chunks each)
+// Multipart S3-Compliant Large Parts Range Tests (5MB+ parts)
 // =============================================================================
 
-func TestRange_MultipartLarge_GetComplete(t *testing.T) {
-	partSize := types.ChunkSize * 5
-	partSizes := []int{partSize, partSize, partSize, partSize, types.ChunkSize + 12345}
+func TestRange_MultipartS3Large_GetComplete(t *testing.T) {
+	defer recoverTest(t)
+	partSize := 5*1024*1024 + 12345 // 5MB + some extra for misalignment
+	partSizes := []int{partSize, partSize, partSize, partSize}
 
-	s := setupMultipartRangeTest(t, "mp-large-complete.bin", partSizes)
+	s := setupMultipartRangeTest(t, "mp-s3large-complete.bin", partSizes)
 	s.verifyFullGet(t, "full_get")
 }
 
-func TestRange_MultipartLarge_SplitHalf(t *testing.T) {
-	partSize := types.ChunkSize * 5
-	partSizes := []int{partSize, partSize, partSize, partSize, types.ChunkSize + 12345}
+func TestRange_MultipartS3Large_SplitHalf(t *testing.T) {
+	defer recoverTest(t)
+	partSize := 5*1024*1024 + 12345
+	partSizes := []int{partSize, partSize, partSize, partSize}
 
-	s := setupMultipartRangeTest(t, "mp-large-split.bin", partSizes)
+	s := setupMultipartRangeTest(t, "mp-s3large-split.bin", partSizes)
 	size := len(s.original)
 	half := int64(size / 2)
 
@@ -849,11 +914,12 @@ func TestRange_MultipartLarge_SplitHalf(t *testing.T) {
 	})
 }
 
-func TestRange_MultipartLarge_ChunkBoundaries(t *testing.T) {
-	partSize := types.ChunkSize * 5
-	partSizes := []int{partSize, partSize, partSize, partSize, types.ChunkSize + 12345}
+func TestRange_MultipartS3Large_ChunkBoundaries(t *testing.T) {
+	defer recoverTest(t)
+	partSize := 5*1024*1024 + 12345
+	partSizes := []int{partSize, partSize, partSize, partSize}
 
-	s := setupMultipartRangeTest(t, "mp-large-boundaries.bin", partSizes)
+	s := setupMultipartRangeTest(t, "mp-s3large-boundaries.bin", partSizes)
 	size := len(s.original)
 
 	tests := []struct {
@@ -862,17 +928,17 @@ func TestRange_MultipartLarge_ChunkBoundaries(t *testing.T) {
 		end   int64
 	}{
 		// Within first part
-		{"first_chunk_of_part1", 0, int64(types.ChunkSize - 1)},
+		{"first_chunk", 0, int64(types.ChunkSize - 1)},
 		{"cross_chunks_in_part1", int64(types.ChunkSize * 2), int64(types.ChunkSize*4 - 1)},
 
-		// Cross part boundary (320KB)
-		{"cross_part_1_2", int64(partSize - 1000), int64(partSize + 1000)},
+		// Cross part boundary (5MB+)
+		{"cross_part_1_2", int64(partSize - 10000), int64(partSize + 10000)},
 
 		// Large range spanning multiple parts
 		{"span_parts_2_3", int64(partSize), int64(partSize * 3)},
 
-		// Into last partial part
-		{"last_part", int64(partSize * 4), int64(size - 1)},
+		// Into last part
+		{"last_part", int64(partSize * 3), int64(size - 1)},
 
 		// Full file
 		{"full_file", 0, int64(size - 1)},
@@ -890,6 +956,7 @@ func TestRange_MultipartLarge_ChunkBoundaries(t *testing.T) {
 // =============================================================================
 
 func TestRange_StressTest_RandomRanges(t *testing.T) {
+	defer recoverTest(t)
 	if testing.Short() {
 		t.Skip("skipping stress test in short mode")
 	}
@@ -917,26 +984,28 @@ func TestRange_StressTest_RandomRanges(t *testing.T) {
 	}
 }
 
-func TestRange_StressTest_MultipartRandomRanges(t *testing.T) {
+func TestRange_StressTest_MultipartS3RandomRanges(t *testing.T) {
+	defer recoverTest(t)
 	if testing.Short() {
 		t.Skip("skipping stress test in short mode")
 	}
 
-	// Variable size parts
-	baseSize := 8 * 1024
-	numParts := 20
+	// S3-compliant variable size parts (5MB + i*1KB)
+	baseSize := 5 * 1024 * 1024
+	increment := 1024
+	numParts := 4 // Keep reasonable size
 	partSizes := make([]int, numParts)
 	for i := range partSizes {
-		partSizes[i] = baseSize * (i + 1)
+		partSizes[i] = baseSize + increment*(i+1)
 	}
 
-	s := setupMultipartRangeTest(t, "stress-mp-random.bin", partSizes)
+	s := setupMultipartRangeTest(t, "stress-mp-s3random.bin", partSizes)
 	size := len(s.original)
 
 	rng := mrand.New(mrand.NewSource(42))
 
-	// Test 50 random ranges
-	for i := 0; i < 50; i++ {
+	// Test 20 random ranges (reduced from 50 since file is larger)
+	for i := 0; i < 20; i++ {
 		start := rng.Int63n(int64(size))
 		maxLen := int64(size) - start
 		if maxLen > int64(types.ChunkSize*3) {
