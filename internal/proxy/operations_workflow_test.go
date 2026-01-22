@@ -2,70 +2,18 @@ package proxy
 
 import (
 	"bytes"
-	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	mrand "math/rand"
 	"testing"
 
-	"s3lockbox/internal/backend"
-	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/types"
 )
-
-// newWorkflowTestOps creates test operations with a fresh mock backend.
-func newWorkflowTestOps(t *testing.T) (*Operations, *backend.MockS3Backend) {
-	t.Helper()
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i)
-	}
-
-	pathCrypto, err := crypto.NewPathEncryptor(key)
-	if err != nil {
-		t.Fatalf("failed to create path encryptor: %v", err)
-	}
-
-	contentCrypto, err := crypto.NewContentEncryptor(key)
-	if err != nil {
-		t.Fatalf("failed to create content encryptor: %v", err)
-	}
-
-	metaCrypto, err := crypto.NewMetadataEncryptor(key)
-	if err != nil {
-		t.Fatalf("failed to create metadata encryptor: %v", err)
-	}
-
-	mockBackend := backend.NewMockS3Backend()
-	mockBackend.CreateBucket("test")
-
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
-	return ops, mockBackend
-}
-
-// hashData computes SHA256 of data.
-func hashData(data []byte) string {
-	h := sha256.Sum256(data)
-	return fmt.Sprintf("%x", h)
-}
-
-// generateRandomData creates cryptographically random data.
-func generateRandomData(t *testing.T, size int) []byte {
-	t.Helper()
-	data := make([]byte, size)
-	if _, err := rand.Read(data); err != nil {
-		t.Fatalf("failed to generate random data: %v", err)
-	}
-	return data
-}
 
 // TestWorkflow_SimplePutGet tests basic PUT then GET with SHA256 verification.
 // Covers various file sizes from empty to multi-chunk.
 func TestWorkflow_SimplePutGet(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	tests := []struct {
 		name string
@@ -88,16 +36,17 @@ func TestWorkflow_SimplePutGet(t *testing.T) {
 			// Generate random content
 			original := generateRandomData(t, tt.size)
 			originalHash := hashData(original)
-			key := fmt.Sprintf("workflow-simple-%d.bin", tt.size)
+			key := setup.UniqueKey(fmt.Sprintf("workflow-simple-%d.bin", tt.size))
+			setup.TrackKey(key)
 
 			// PUT
-			err := ops.PutObject(ctx, "test", key, bytes.NewReader(original), int64(len(original)), "application/octet-stream")
+			err := setup.Ops.PutObject(setup.Ctx, setup.Bucket, key, bytes.NewReader(original), int64(len(original)), "application/octet-stream")
 			if err != nil {
 				t.Fatalf("PutObject failed: %v", err)
 			}
 
 			// GET
-			reader, meta, err := ops.GetObject(ctx, "test", key)
+			reader, meta, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
 			if err != nil {
 				t.Fatalf("GetObject failed: %v", err)
 			}
@@ -128,14 +77,15 @@ func TestWorkflow_SimplePutGet(t *testing.T) {
 
 // TestWorkflow_PutGetRange_Aligned tests range requests on exact chunk boundaries.
 func TestWorkflow_PutGetRange_Aligned(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	// Create a 5-chunk file
 	fileSize := types.ChunkSize * 5
 	original := generateRandomData(t, fileSize)
+	key := setup.UniqueKey("range-aligned.bin")
+	setup.TrackKey(key)
 
-	err := ops.PutObject(ctx, "test", "range-aligned.bin", bytes.NewReader(original), int64(len(original)), "")
+	err := setup.Ops.PutObject(setup.Ctx, setup.Bucket, key, bytes.NewReader(original), int64(len(original)), "")
 	if err != nil {
 		t.Fatalf("PutObject failed: %v", err)
 	}
@@ -159,7 +109,7 @@ func TestWorkflow_PutGetRange_Aligned(t *testing.T) {
 			expectedData := original[tt.start : tt.end+1]
 			expectedHash := hashData(expectedData)
 
-			reader, length, err := ops.GetObjectRange(ctx, "test", "range-aligned.bin", tt.start, tt.end)
+			reader, length, err := setup.Ops.GetObjectRange(setup.Ctx, setup.Bucket, key, tt.start, tt.end)
 			if err != nil {
 				t.Fatalf("GetObjectRange failed: %v", err)
 			}
@@ -191,14 +141,15 @@ func TestWorkflow_PutGetRange_Aligned(t *testing.T) {
 
 // TestWorkflow_PutGetRange_Unaligned tests range requests that cross chunk boundaries.
 func TestWorkflow_PutGetRange_Unaligned(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	// Create a 5-chunk + partial file
 	fileSize := types.ChunkSize*5 + 12345
 	original := generateRandomData(t, fileSize)
+	key := setup.UniqueKey("range-unaligned.bin")
+	setup.TrackKey(key)
 
-	err := ops.PutObject(ctx, "test", "range-unaligned.bin", bytes.NewReader(original), int64(len(original)), "")
+	err := setup.Ops.PutObject(setup.Ctx, setup.Bucket, key, bytes.NewReader(original), int64(len(original)), "")
 	if err != nil {
 		t.Fatalf("PutObject failed: %v", err)
 	}
@@ -236,7 +187,7 @@ func TestWorkflow_PutGetRange_Unaligned(t *testing.T) {
 			expectedData := original[tt.start : tt.end+1]
 			expectedHash := hashData(expectedData)
 
-			reader, length, err := ops.GetObjectRange(ctx, "test", "range-unaligned.bin", tt.start, tt.end)
+			reader, length, err := setup.Ops.GetObjectRange(setup.Ctx, setup.Bucket, key, tt.start, tt.end)
 			if err != nil {
 				t.Fatalf("GetObjectRange failed: %v", err)
 			}
@@ -277,8 +228,7 @@ func TestWorkflow_PutGetRange_Unaligned(t *testing.T) {
 // TestWorkflow_Multipart_32KB_Sorted tests multipart upload with 32KB parts in order.
 // 32KB = 0.5 chunks, so every 2 parts form 1 complete chunk.
 func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	partSize := 32 * 1024 // 32KB
 	numParts := 10        // 320KB total = 5 chunks
@@ -291,8 +241,11 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 	}
 	originalHash := hashData(original)
 
+	key := setup.UniqueKey("multipart-32kb.bin")
+	setup.TrackKey(key)
+
 	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", "multipart-32kb.bin", "application/octet-stream")
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "application/octet-stream")
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload failed: %v", err)
 	}
@@ -302,7 +255,7 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 	offset := 0
 	for partNum := 1; partNum <= numParts; partNum++ {
 		partData := original[offset : offset+partSize]
-		etag, err := ops.UploadPart(ctx, "test", "multipart-32kb.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
 		if err != nil {
 			t.Fatalf("UploadPart %d failed: %v", partNum, err)
 		}
@@ -314,13 +267,13 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 	}
 
 	// Complete upload
-	err = ops.CompleteMultipartUpload(ctx, "test", "multipart-32kb.bin", uploadID, completedParts)
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
 	// GET and verify
-	reader, meta, err := ops.GetObject(ctx, "test", "multipart-32kb.bin")
+	reader, meta, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
 	if err != nil {
 		t.Fatalf("GetObject failed: %v", err)
 	}
@@ -352,7 +305,7 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 		expectedRange := original[rangeStart : rangeEnd+1]
 		expectedRangeHash := hashData(expectedRange)
 
-		rangeReader, _, err := ops.GetObjectRange(ctx, "test", "multipart-32kb.bin", rangeStart, rangeEnd)
+		rangeReader, _, err := setup.Ops.GetObjectRange(setup.Ctx, setup.Bucket, key, rangeStart, rangeEnd)
 		if err != nil {
 			t.Fatalf("GetObjectRange failed: %v", err)
 		}
@@ -369,8 +322,7 @@ func TestWorkflow_Multipart_32KB_Sorted(t *testing.T) {
 // TestWorkflow_Multipart_48KB_Sorted tests multipart upload with 48KB parts.
 // 48KB = 0.75 chunks. Pattern: 4 parts = 3 chunks (192KB).
 func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	partSize := 48 * 1024 // 48KB
 	numParts := 12        // 576KB total = 9 chunks
@@ -383,8 +335,11 @@ func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
 	}
 	originalHash := hashData(original)
 
+	key := setup.UniqueKey("multipart-48kb.bin")
+	setup.TrackKey(key)
+
 	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", "multipart-48kb.bin", "video/mp4")
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "video/mp4")
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload failed: %v", err)
 	}
@@ -394,7 +349,7 @@ func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
 	offset := 0
 	for partNum := 1; partNum <= numParts; partNum++ {
 		partData := original[offset : offset+partSize]
-		etag, err := ops.UploadPart(ctx, "test", "multipart-48kb.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
 		if err != nil {
 			t.Fatalf("UploadPart %d failed: %v", partNum, err)
 		}
@@ -406,13 +361,13 @@ func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
 	}
 
 	// Complete upload
-	err = ops.CompleteMultipartUpload(ctx, "test", "multipart-48kb.bin", uploadID, completedParts)
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
 	// GET and verify
-	reader, meta, err := ops.GetObject(ctx, "test", "multipart-48kb.bin")
+	reader, meta, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
 	if err != nil {
 		t.Fatalf("GetObject failed: %v", err)
 	}
@@ -446,8 +401,7 @@ func TestWorkflow_Multipart_48KB_Sorted(t *testing.T) {
 // Part sizes: 8KB, 16KB, 24KB, ..., 320KB (40 parts)
 // Total: 8KB * (1+2+...+40) = 8KB * 820 = 6,560KB
 func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	baseSize := 8 * 1024 // 8KB
 	numParts := 40
@@ -465,8 +419,11 @@ func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
 
 	t.Logf("Total size: %d bytes (%d chunks)", len(original), (len(original)+types.ChunkSize-1)/types.ChunkSize)
 
+	key := setup.UniqueKey("multipart-variable.bin")
+	setup.TrackKey(key)
+
 	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", "multipart-variable.bin", "application/octet-stream")
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "application/octet-stream")
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload failed: %v", err)
 	}
@@ -478,7 +435,7 @@ func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
 		start := partOffsets[partNum-1]
 		partData := original[start : start+partSize]
 
-		etag, err := ops.UploadPart(ctx, "test", "multipart-variable.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
 		if err != nil {
 			t.Fatalf("UploadPart %d (size=%d) failed: %v", partNum, partSize, err)
 		}
@@ -489,13 +446,13 @@ func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
 	}
 
 	// Complete upload
-	err = ops.CompleteMultipartUpload(ctx, "test", "multipart-variable.bin", uploadID, completedParts)
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
 	// GET and verify
-	reader, meta, err := ops.GetObject(ctx, "test", "multipart-variable.bin")
+	reader, meta, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
 	if err != nil {
 		t.Fatalf("GetObject failed: %v", err)
 	}
@@ -544,7 +501,7 @@ func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
 				expectedRange := original[r.start : r.end+1]
 				expectedRangeHash := hashData(expectedRange)
 
-				rangeReader, _, err := ops.GetObjectRange(ctx, "test", "multipart-variable.bin", r.start, r.end)
+				rangeReader, _, err := setup.Ops.GetObjectRange(setup.Ctx, setup.Bucket, key, r.start, r.end)
 				if err != nil {
 					t.Fatalf("GetObjectRange failed: %v", err)
 				}
@@ -563,8 +520,7 @@ func TestWorkflow_Multipart_Variable_Sorted(t *testing.T) {
 // TestWorkflow_Multipart_Variable_OutOfOrder tests multipart upload with parts arriving out of order.
 // Uses same variable part sizes as TestWorkflow_Multipart_Variable_Sorted but shuffled.
 func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	baseSize := 8 * 1024 // 8KB
 	numParts := 40
@@ -582,8 +538,11 @@ func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
 
 	t.Logf("Total size: %d bytes", len(original))
 
+	key := setup.UniqueKey("multipart-ooo.bin")
+	setup.TrackKey(key)
+
 	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", "multipart-ooo.bin", "application/octet-stream")
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "application/octet-stream")
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload failed: %v", err)
 	}
@@ -604,7 +563,7 @@ func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
 	var completedParts []types.CompletedPart
 	for _, partNum := range order {
 		data := partData[partNum]
-		etag, err := ops.UploadPart(ctx, "test", "multipart-ooo.bin", uploadID, partNum, bytes.NewReader(data), int64(len(data)))
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(data), int64(len(data)))
 		if err != nil {
 			t.Fatalf("UploadPart %d failed: %v", partNum, err)
 		}
@@ -615,13 +574,13 @@ func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
 	}
 
 	// Complete upload (parts list doesn't need to be sorted - we sort internally)
-	err = ops.CompleteMultipartUpload(ctx, "test", "multipart-ooo.bin", uploadID, completedParts)
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
 	// GET and verify
-	reader, meta, err := ops.GetObject(ctx, "test", "multipart-ooo.bin")
+	reader, meta, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
 	if err != nil {
 		t.Fatalf("GetObject failed: %v", err)
 	}
@@ -650,8 +609,7 @@ func TestWorkflow_Multipart_Variable_OutOfOrder(t *testing.T) {
 // TestWorkflow_Multipart_TinyParts tests multipart upload with very small parts (1KB each).
 // All data fits in pendingPlain until CompleteMultipartUpload.
 func TestWorkflow_Multipart_TinyParts(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	partSize := 1024 // 1KB - way smaller than 64KB chunk
 	numParts := 100  // 100KB total = 1.5 chunks
@@ -664,8 +622,11 @@ func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 	}
 	originalHash := hashData(original)
 
+	key := setup.UniqueKey("multipart-tiny.bin")
+	setup.TrackKey(key)
+
 	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", "multipart-tiny.bin", "")
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload failed: %v", err)
 	}
@@ -675,7 +636,7 @@ func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 	offset := 0
 	for partNum := 1; partNum <= numParts; partNum++ {
 		partData := original[offset : offset+partSize]
-		etag, err := ops.UploadPart(ctx, "test", "multipart-tiny.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
 		if err != nil {
 			t.Fatalf("UploadPart %d failed: %v", partNum, err)
 		}
@@ -687,13 +648,13 @@ func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 	}
 
 	// Complete upload
-	err = ops.CompleteMultipartUpload(ctx, "test", "multipart-tiny.bin", uploadID, completedParts)
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
 	// GET and verify
-	reader, _, err := ops.GetObject(ctx, "test", "multipart-tiny.bin")
+	reader, _, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
 	if err != nil {
 		t.Fatalf("GetObject failed: %v", err)
 	}
@@ -717,8 +678,7 @@ func TestWorkflow_Multipart_TinyParts(t *testing.T) {
 
 // TestWorkflow_Multipart_LargeParts tests multipart upload with large parts (5 chunks each).
 func TestWorkflow_Multipart_LargeParts(t *testing.T) {
-	ops, _ := newWorkflowTestOps(t)
-	ctx := context.Background()
+	setup := newTestOps(t)
 
 	partSize := types.ChunkSize * 5 // 320KB per part
 	numParts := 4                   // 1.28MB total
@@ -737,8 +697,11 @@ func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 
 	originalHash := hashData(original)
 
+	key := setup.UniqueKey("multipart-large.bin")
+	setup.TrackKey(key)
+
 	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", "multipart-large.bin", "")
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload failed: %v", err)
 	}
@@ -754,7 +717,7 @@ func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 			size = lastPartSize
 		}
 		partData := original[offset : offset+size]
-		etag, err := ops.UploadPart(ctx, "test", "multipart-large.bin", uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
+		etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, key, uploadID, partNum, bytes.NewReader(partData), int64(len(partData)))
 		if err != nil {
 			t.Fatalf("UploadPart %d failed: %v", partNum, err)
 		}
@@ -766,13 +729,13 @@ func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 	}
 
 	// Complete upload
-	err = ops.CompleteMultipartUpload(ctx, "test", "multipart-large.bin", uploadID, completedParts)
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, key, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
 	// GET and verify
-	reader, _, err := ops.GetObject(ctx, "test", "multipart-large.bin")
+	reader, _, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, key)
 	if err != nil {
 		t.Fatalf("GetObject failed: %v", err)
 	}
@@ -791,40 +754,5 @@ func TestWorkflow_Multipart_LargeParts(t *testing.T) {
 	if retrievedHash != originalHash {
 		t.Errorf("SHA256 mismatch!\n  original:  %s\n  retrieved: %s", originalHash, retrievedHash)
 		findFirstMismatch(t, original, retrieved)
-	}
-}
-
-// findFirstMismatch locates and reports the first byte difference for debugging.
-func findFirstMismatch(t *testing.T, expected, actual []byte) {
-	t.Helper()
-	minLen := len(expected)
-	if len(actual) < minLen {
-		minLen = len(actual)
-	}
-
-	for i := 0; i < minLen; i++ {
-		if expected[i] != actual[i] {
-			chunk := i / types.ChunkSize
-			offset := i % types.ChunkSize
-			t.Errorf("first mismatch at byte %d (chunk %d, offset %d): got 0x%02x, want 0x%02x",
-				i, chunk, offset, actual[i], expected[i])
-
-			// Show context
-			start := i - 5
-			if start < 0 {
-				start = 0
-			}
-			end := i + 5
-			if end > minLen {
-				end = minLen
-			}
-			t.Errorf("  context expected: %x", expected[start:end])
-			t.Errorf("  context actual:   %x", actual[start:end])
-			return
-		}
-	}
-
-	if len(expected) != len(actual) {
-		t.Errorf("lengths differ: expected %d, actual %d", len(expected), len(actual))
 	}
 }

@@ -2,23 +2,18 @@ package proxy
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"fmt"
 	"io"
 	mrand "math/rand"
 	"testing"
 
-	"s3lockbox/internal/backend"
-	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/types"
 )
 
-// rangeTestSetup holds common test infrastructure
+// rangeTestSetup holds common test infrastructure for range tests
 type rangeTestSetup struct {
-	ops      *Operations
-	backend  *backend.MockS3Backend
-	ctx      context.Context
+	*testOpsSetup
 	original []byte
 	key      string
 }
@@ -27,36 +22,24 @@ type rangeTestSetup struct {
 func setupRangeTest(t *testing.T, key string, size int) *rangeTestSetup {
 	t.Helper()
 
-	k := make([]byte, 32)
-	for i := range k {
-		k[i] = byte(i)
-	}
-
-	pathCrypto, _ := crypto.NewPathEncryptor(k)
-	contentCrypto, _ := crypto.NewContentEncryptor(k)
-	metaCrypto, _ := crypto.NewMetadataEncryptor(k)
-	mockBackend := backend.NewMockS3Backend()
-	mockBackend.CreateBucket("test")
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
+	base := newTestOps(t)
+	uniqueKey := base.UniqueKey(key)
+	base.TrackKey(uniqueKey)
 
 	// Generate random content
 	original := make([]byte, size)
 	rand.Read(original)
 
-	ctx := context.Background()
-
 	// Upload the file
-	err := ops.PutObject(ctx, "test", key, bytes.NewReader(original), int64(len(original)), "")
+	err := base.Ops.PutObject(base.Ctx, base.Bucket, uniqueKey, bytes.NewReader(original), int64(len(original)), "")
 	if err != nil {
 		t.Fatalf("PutObject failed: %v", err)
 	}
 
 	return &rangeTestSetup{
-		ops:      ops,
-		backend:  mockBackend,
-		ctx:      ctx,
-		original: original,
-		key:      key,
+		testOpsSetup: base,
+		original:     original,
+		key:          uniqueKey,
 	}
 }
 
@@ -64,19 +47,9 @@ func setupRangeTest(t *testing.T, key string, size int) *rangeTestSetup {
 func setupMultipartRangeTest(t *testing.T, key string, partSizes []int) *rangeTestSetup {
 	t.Helper()
 
-	k := make([]byte, 32)
-	for i := range k {
-		k[i] = byte(i)
-	}
-
-	pathCrypto, _ := crypto.NewPathEncryptor(k)
-	contentCrypto, _ := crypto.NewContentEncryptor(k)
-	metaCrypto, _ := crypto.NewMetadataEncryptor(k)
-	mockBackend := backend.NewMockS3Backend()
-	mockBackend.CreateBucket("test")
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
-
-	ctx := context.Background()
+	base := newTestOps(t)
+	uniqueKey := base.UniqueKey(key)
+	base.TrackKey(uniqueKey)
 
 	// Build original content
 	var original []byte
@@ -87,7 +60,7 @@ func setupMultipartRangeTest(t *testing.T, key string, partSizes []int) *rangeTe
 	}
 
 	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", key, "")
+	uploadID, err := base.Ops.CreateMultipartUpload(base.Ctx, base.Bucket, uniqueKey, "")
 	if err != nil {
 		t.Fatalf("CreateMultipartUpload failed: %v", err)
 	}
@@ -97,7 +70,7 @@ func setupMultipartRangeTest(t *testing.T, key string, partSizes []int) *rangeTe
 	offset := 0
 	for partNum, size := range partSizes {
 		partData := original[offset : offset+size]
-		etag, err := ops.UploadPart(ctx, "test", key, uploadID, partNum+1, bytes.NewReader(partData), int64(len(partData)))
+		etag, err := base.Ops.UploadPart(base.Ctx, base.Bucket, uniqueKey, uploadID, partNum+1, bytes.NewReader(partData), int64(len(partData)))
 		if err != nil {
 			t.Fatalf("UploadPart %d failed: %v", partNum+1, err)
 		}
@@ -109,17 +82,76 @@ func setupMultipartRangeTest(t *testing.T, key string, partSizes []int) *rangeTe
 	}
 
 	// Complete upload
-	err = ops.CompleteMultipartUpload(ctx, "test", key, uploadID, completedParts)
+	err = base.Ops.CompleteMultipartUpload(base.Ctx, base.Bucket, uniqueKey, uploadID, completedParts)
 	if err != nil {
 		t.Fatalf("CompleteMultipartUpload failed: %v", err)
 	}
 
 	return &rangeTestSetup{
-		ops:      ops,
-		backend:  mockBackend,
-		ctx:      ctx,
-		original: original,
-		key:      key,
+		testOpsSetup: base,
+		original:     original,
+		key:          uniqueKey,
+	}
+}
+
+// setupMultipartOutOfOrderTest creates a multipart upload with shuffled part order
+func setupMultipartOutOfOrderTest(t *testing.T, key string, partSizes []int, seed int64) *rangeTestSetup {
+	t.Helper()
+
+	base := newTestOps(t)
+	uniqueKey := base.UniqueKey(key)
+	base.TrackKey(uniqueKey)
+
+	// Build original content and part data
+	var original []byte
+	partData := make(map[int][]byte)
+	for i, size := range partSizes {
+		data := make([]byte, size)
+		rand.Read(data)
+		partData[i+1] = data
+		original = append(original, data...)
+	}
+
+	// Create multipart upload
+	uploadID, err := base.Ops.CreateMultipartUpload(base.Ctx, base.Bucket, uniqueKey, "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Create shuffled order
+	rng := mrand.New(mrand.NewSource(seed))
+	order := make([]int, len(partSizes))
+	for i := range order {
+		order[i] = i + 1
+	}
+	rng.Shuffle(len(order), func(i, j int) {
+		order[i], order[j] = order[j], order[i]
+	})
+
+	// Upload parts in shuffled order
+	var completedParts []types.CompletedPart
+	for _, partNum := range order {
+		data := partData[partNum]
+		etag, err := base.Ops.UploadPart(base.Ctx, base.Bucket, uniqueKey, uploadID, partNum, bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			t.Fatalf("UploadPart %d failed: %v", partNum, err)
+		}
+		completedParts = append(completedParts, types.CompletedPart{
+			PartNumber: partNum,
+			ETag:       etag,
+		})
+	}
+
+	// Complete upload
+	err = base.Ops.CompleteMultipartUpload(base.Ctx, base.Bucket, uniqueKey, uploadID, completedParts)
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	return &rangeTestSetup{
+		testOpsSetup: base,
+		original:     original,
+		key:          uniqueKey,
 	}
 }
 
@@ -145,7 +177,7 @@ func (s *rangeTestSetup) verifyRange(t *testing.T, start, end int64, testName st
 	expectedData := s.original[expectedStart : expectedEnd+1]
 	expectedHash := hashData(expectedData)
 
-	reader, length, err := s.ops.GetObjectRange(s.ctx, "test", s.key, start, end)
+	reader, length, err := s.Ops.GetObjectRange(s.Ctx, s.Bucket, s.key, start, end)
 	if err != nil {
 		t.Fatalf("%s: GetObjectRange(%d, %d) failed: %v", testName, start, end, err)
 	}
@@ -190,7 +222,7 @@ func (s *rangeTestSetup) verifyFullGet(t *testing.T, testName string) {
 
 	expectedHash := hashData(s.original)
 
-	reader, meta, err := s.ops.GetObject(s.ctx, "test", s.key)
+	reader, meta, err := s.Ops.GetObject(s.Ctx, s.Bucket, s.key)
 	if err != nil {
 		t.Fatalf("%s: GetObject failed: %v", testName, err)
 	}
@@ -710,79 +742,6 @@ func TestRange_MultipartOutOfOrder_ChunkBoundaries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s.verifyRange(t, tt.start, tt.end, tt.name)
 		})
-	}
-}
-
-// setupMultipartOutOfOrderTest creates a multipart upload with shuffled part order
-func setupMultipartOutOfOrderTest(t *testing.T, key string, partSizes []int, seed int64) *rangeTestSetup {
-	t.Helper()
-
-	k := make([]byte, 32)
-	for i := range k {
-		k[i] = byte(i)
-	}
-
-	pathCrypto, _ := crypto.NewPathEncryptor(k)
-	contentCrypto, _ := crypto.NewContentEncryptor(k)
-	metaCrypto, _ := crypto.NewMetadataEncryptor(k)
-	mockBackend := backend.NewMockS3Backend()
-	mockBackend.CreateBucket("test")
-	ops := NewOperations(mockBackend, pathCrypto, contentCrypto, metaCrypto)
-
-	ctx := context.Background()
-
-	// Build original content and part data
-	var original []byte
-	partData := make(map[int][]byte)
-	for i, size := range partSizes {
-		data := make([]byte, size)
-		rand.Read(data)
-		partData[i+1] = data
-		original = append(original, data...)
-	}
-
-	// Create multipart upload
-	uploadID, err := ops.CreateMultipartUpload(ctx, "test", key, "")
-	if err != nil {
-		t.Fatalf("CreateMultipartUpload failed: %v", err)
-	}
-
-	// Create shuffled order
-	rng := mrand.New(mrand.NewSource(seed))
-	order := make([]int, len(partSizes))
-	for i := range order {
-		order[i] = i + 1
-	}
-	rng.Shuffle(len(order), func(i, j int) {
-		order[i], order[j] = order[j], order[i]
-	})
-
-	// Upload parts in shuffled order
-	var completedParts []types.CompletedPart
-	for _, partNum := range order {
-		data := partData[partNum]
-		etag, err := ops.UploadPart(ctx, "test", key, uploadID, partNum, bytes.NewReader(data), int64(len(data)))
-		if err != nil {
-			t.Fatalf("UploadPart %d failed: %v", partNum, err)
-		}
-		completedParts = append(completedParts, types.CompletedPart{
-			PartNumber: partNum,
-			ETag:       etag,
-		})
-	}
-
-	// Complete upload
-	err = ops.CompleteMultipartUpload(ctx, "test", key, uploadID, completedParts)
-	if err != nil {
-		t.Fatalf("CompleteMultipartUpload failed: %v", err)
-	}
-
-	return &rangeTestSetup{
-		ops:      ops,
-		backend:  mockBackend,
-		ctx:      ctx,
-		original: original,
-		key:      key,
 	}
 }
 
