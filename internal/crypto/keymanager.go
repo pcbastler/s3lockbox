@@ -4,6 +4,7 @@ package crypto
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,12 +155,16 @@ func (km *KeyManager) Handle() *keyset.Handle {
 }
 
 // loadKeyset loads a Tink keyset from file, optionally encrypted with a KEK.
+// Supports both envelope format and plain Tink keyset JSON.
 func loadKeyset(keysetPath, kekPath string) (*keyset.Handle, error) {
-	f, err := os.Open(keysetPath)
+	// Try loading as envelope format first
+	envelope, err := LoadKeysetEnvelope(keysetPath)
 	if err != nil {
-		return nil, fmt.Errorf("open keyset file: %w", err)
+		return nil, fmt.Errorf("load keyset envelope: %w", err)
 	}
-	defer f.Close()
+
+	// Create reader from keyset bytes
+	reader := keyset.NewJSONReader(bytes.NewReader(envelope.Keyset))
 
 	if kekPath != "" {
 		// Load encrypted keyset
@@ -173,11 +178,11 @@ func loadKeyset(keysetPath, kekPath string) (*keyset.Handle, error) {
 			return nil, fmt.Errorf("create kek cipher: %w", err)
 		}
 
-		return keyset.Read(keyset.NewJSONReader(f), kekCipher)
+		return keyset.Read(reader, kekCipher)
 	}
 
 	// Load cleartext keyset
-	return insecurecleartextkeyset.Read(keyset.NewJSONReader(f))
+	return insecurecleartextkeyset.Read(reader)
 }
 
 // loadKEK loads a Key Encryption Key from file.
@@ -193,15 +198,17 @@ func loadKEK(kekPath string) (*keyset.Handle, error) {
 
 // extractPrimaryKeyMaterial extracts key material from the keyset file for HKDF derivation.
 // We read the JSON directly to get the key value, then hash it for consistent key material.
+// Supports both envelope format and plain Tink keyset JSON.
 func extractPrimaryKeyMaterial(keysetPath string) ([]byte, error) {
-	data, err := os.ReadFile(keysetPath)
+	// Load as envelope (handles both formats)
+	envelope, err := LoadKeysetEnvelope(keysetPath)
 	if err != nil {
-		return nil, fmt.Errorf("read keyset file: %w", err)
+		return nil, fmt.Errorf("load keyset envelope: %w", err)
 	}
 
-	// Parse the JSON keyset
+	// Parse the JSON keyset from envelope
 	var ks keysetJSON
-	if err := json.Unmarshal(data, &ks); err != nil {
+	if err := json.Unmarshal(envelope.Keyset, &ks); err != nil {
 		return nil, fmt.Errorf("parse keyset json: %w", err)
 	}
 
@@ -357,4 +364,91 @@ func AddKeyToKeyset(keysetPath string, setPrimary bool) error {
 // RotateKeyset adds a new primary key to the keyset.
 func RotateKeyset(keysetPath string) error {
 	return AddKeyToKeyset(keysetPath, true)
+}
+
+// GenerateKeysetFromPassword creates a deterministic keyset from a password.
+// The same password will always produce the same keyset.
+func GenerateKeysetFromPassword(outputPath string, password []byte, params KDFParams) error {
+	// Derive key material from password
+	derived := DeriveKeyFromPassword(password, params)
+	keyMaterial := derived[:32]
+	keyID := DeriveKeyID(derived)
+
+	// Build Tink keyset with deterministic key material
+	keysetData := buildStreamingAEADKeyset(keyMaterial, keyID)
+
+	// Create envelope with KDF params (salt not stored - derived from password)
+	envelope := &KeysetEnvelope{
+		Version: 1,
+		KDF:     &params,
+		Keyset:  keysetData,
+	}
+
+	return WriteKeysetEnvelope(outputPath, envelope)
+}
+
+// buildStreamingAEADKeyset creates a Tink keyset JSON with the given key material.
+// This constructs the structure expected by Tink for AES256-GCM-HKDF-4KB.
+func buildStreamingAEADKeyset(keyMaterial []byte, keyID uint32) json.RawMessage {
+	// Build AesGcmHkdfStreamingKey protobuf manually
+	// Structure: params (segment_size=4096, derived_key_size=32, hash=SHA256) + key_value
+	keyValueProto := buildAesGcmHkdfStreamingKeyProto(keyMaterial)
+	keyValueBase64 := base64.StdEncoding.EncodeToString(keyValueProto)
+
+	// Build keyset JSON
+	keyset := map[string]interface{}{
+		"primaryKeyId": keyID,
+		"key": []map[string]interface{}{
+			{
+				"keyData": map[string]interface{}{
+					"typeUrl":         "type.googleapis.com/google.crypto.tink.AesGcmHkdfStreamingKey",
+					"value":           keyValueBase64,
+					"keyMaterialType": "SYMMETRIC",
+				},
+				"status":           "ENABLED",
+				"keyId":            keyID,
+				"outputPrefixType": "RAW",
+			},
+		},
+	}
+
+	data, _ := json.Marshal(keyset)
+	return data
+}
+
+// buildAesGcmHkdfStreamingKeyProto builds the protobuf bytes for AesGcmHkdfStreamingKey.
+// Format: version=0, params{ciphertext_segment_size=4096, derived_key_size=32, hkdf_hash_type=SHA256}, key_value
+func buildAesGcmHkdfStreamingKeyProto(keyMaterial []byte) []byte {
+	// Protobuf wire format:
+	// Field 2 (params): tag=0x12 (field 2, length-delimited), length, content
+	// Field 3 (key_value): tag=0x1a (field 3, length-delimited), length, content
+	//
+	// AesGcmHkdfStreamingParams:
+	// Field 1 (ciphertext_segment_size): 4096 = 0x1000, varint = 0x80 0x20
+	// Field 2 (derived_key_size): 32 = 0x20
+	// Field 3 (hkdf_hash_type): SHA256 = 3
+
+	// Params content: 08 80 20 10 20 18 03
+	// - 08 = field 1, varint
+	// - 80 20 = 4096 (varint encoding)
+	// - 10 = field 2, varint
+	// - 20 = 32
+	// - 18 = field 3, varint
+	// - 03 = SHA256 (enum value 3)
+	params := []byte{0x08, 0x80, 0x20, 0x10, 0x20, 0x18, 0x03}
+
+	// Build full protobuf
+	proto := make([]byte, 0, 2+len(params)+2+len(keyMaterial))
+
+	// Field 2 (params): tag + length + content
+	proto = append(proto, 0x12)                // tag for field 2, length-delimited
+	proto = append(proto, byte(len(params)))   // length
+	proto = append(proto, params...)           // content
+
+	// Field 3 (key_value): tag + length + content
+	proto = append(proto, 0x1a)                   // tag for field 3, length-delimited
+	proto = append(proto, byte(len(keyMaterial))) // length (32)
+	proto = append(proto, keyMaterial...)         // content
+
+	return proto
 }
