@@ -32,11 +32,11 @@ jobs:
 
           mkdir -p bin
 
-          GOOS=linux GOARCH=amd64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-linux-amd64 ./cmd/s3proxy
-          GOOS=linux GOARCH=arm64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-linux-arm64 ./cmd/s3proxy
-          GOOS=darwin GOARCH=amd64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-darwin-amd64 ./cmd/s3proxy
-          GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-darwin-arm64 ./cmd/s3proxy
-          GOOS=windows GOARCH=amd64 go build -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-windows-amd64.exe ./cmd/s3proxy
+          GOOS=linux GOARCH=amd64 go build -v -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-linux-amd64 ./cmd/s3proxy
+          GOOS=linux GOARCH=arm64 go build -v -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-linux-arm64 ./cmd/s3proxy
+          GOOS=darwin GOARCH=amd64 go build -v -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-darwin-amd64 ./cmd/s3proxy
+          GOOS=darwin GOARCH=arm64 go build -v -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-darwin-arm64 ./cmd/s3proxy
+          GOOS=windows GOARCH=amd64 go build -v -ldflags "$LDFLAGS" -o bin/s3proxy-${VERSION}-windows-amd64.exe ./cmd/s3proxy
 
       - name: Generate release notes with AI
         id: release_notes
