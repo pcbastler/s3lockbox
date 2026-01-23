@@ -66,6 +66,7 @@ type FeaturesConfig struct {
 	CopyObject          FeatureToggle `yaml:"copy_object"`          // S3 CopyObject support (default: enabled)
 	ConditionalRequests FeatureToggle `yaml:"conditional_requests"` // If-Match, If-None-Match (default: enabled)
 	Lifecycle           FeatureToggle `yaml:"lifecycle"`            // S3 Lifecycle API (default: disabled)
+	Versioning          FeatureToggle `yaml:"versioning"`           // S3 Object Versioning (default: disabled)
 }
 
 // FeatureToggle represents a simple on/off feature switch.
@@ -96,6 +97,11 @@ func (f *FeaturesConfig) ConditionalRequestsEnabled() bool {
 // LifecycleEnabled returns whether Lifecycle API is enabled (default: false).
 func (f *FeaturesConfig) LifecycleEnabled() bool {
 	return f.Lifecycle.IsEnabled(false)
+}
+
+// VersioningEnabled returns whether S3 Object Versioning is enabled (default: false).
+func (f *FeaturesConfig) VersioningEnabled() bool {
+	return f.Versioning.IsEnabled(false)
 }
 
 // AuthConfig holds authentication settings.

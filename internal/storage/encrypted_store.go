@@ -130,15 +130,89 @@ func (s *Store) GetRaw(ctx context.Context, bucket, key string) (io.ReadCloser, 
 }
 
 // Delete removes an object.
-func (s *Store) Delete(ctx context.Context, bucket, key string) error {
+func (s *Store) Delete(ctx context.Context, bucket, key string) (*types.DeleteResult, error) {
 	encKey, err := s.encryptor.EncryptPath(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	slog.Info("DELETE", "bucket", bucket, "path", key, "encrypted_path", encKey)
 
 	return s.backend.DeleteObject(ctx, bucket, encKey)
+}
+
+// GetVersion retrieves and decrypts a specific version of an object.
+func (s *Store) GetVersion(ctx context.Context, bucket, key, versionId string) (io.ReadCloser, *types.ObjectMeta, error) {
+	encKey, err := s.encryptor.EncryptPath(key)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	body, meta, err := s.backend.GetObjectVersion(ctx, bucket, encKey, versionId)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Handle delete marker - return meta without body
+	if meta.IsDeleteMarker {
+		if body != nil {
+			body.Close()
+		}
+		return nil, meta, nil
+	}
+
+	// Decrypt metadata to restore original ContentType and Size
+	storedSize := s.decryptMetadata(meta)
+
+	// Use stored size if available, otherwise calculate from encrypted size
+	if storedSize < 0 {
+		meta.Size = s.encryptor.CalcPlaintextSize(meta.Size)
+	}
+
+	slog.Info("GET-VERSION", "bucket", bucket, "path", key, "versionId", versionId, "encrypted_path", encKey)
+
+	// Create decrypting reader
+	decReader := s.encryptor.DecryptReader(body)
+
+	return &closingReader{Reader: decReader, closer: body}, meta, nil
+}
+
+// HeadVersion retrieves metadata for a specific version of an object.
+func (s *Store) HeadVersion(ctx context.Context, bucket, key, versionId string) (*types.ObjectMeta, error) {
+	encKey, err := s.encryptor.EncryptPath(key)
+	if err != nil {
+		return nil, err
+	}
+
+	meta, err := s.backend.HeadObjectVersion(ctx, bucket, encKey, versionId)
+	if err != nil {
+		return nil, err
+	}
+
+	// Don't process metadata for delete markers
+	if !meta.IsDeleteMarker {
+		// Decrypt metadata to restore original ContentType and Size
+		storedSize := s.decryptMetadata(meta)
+
+		// Use stored size if available, otherwise calculate from encrypted size
+		if storedSize < 0 {
+			meta.Size = s.encryptor.CalcPlaintextSize(meta.Size)
+		}
+	}
+
+	return meta, nil
+}
+
+// DeleteVersion removes a specific version of an object.
+func (s *Store) DeleteVersion(ctx context.Context, bucket, key, versionId string) (*types.DeleteResult, error) {
+	encKey, err := s.encryptor.EncryptPath(key)
+	if err != nil {
+		return nil, err
+	}
+
+	slog.Info("DELETE-VERSION", "bucket", bucket, "path", key, "versionId", versionId, "encrypted_path", encKey)
+
+	return s.backend.DeleteObjectVersion(ctx, bucket, encKey, versionId)
 }
 
 // CopyObject copies an object using server-side copy.
@@ -229,6 +303,92 @@ func (s *Store) List(ctx context.Context, bucket, prefix, delimiter string, maxK
 		})
 	}
 
+	for _, p := range result.CommonPrefixes {
+		decPrefix, err := s.encryptor.DecryptPath(p)
+		if err != nil {
+			continue
+		}
+		decrypted.CommonPrefixes = append(decrypted.CommonPrefixes, decPrefix)
+	}
+
+	return decrypted, nil
+}
+
+// ListVersions lists object versions with decrypted keys and corrected sizes.
+func (s *Store) ListVersions(ctx context.Context, bucket, prefix, keyMarker, versionIdMarker string, maxKeys int) (*types.ListVersionsResult, error) {
+	// Encrypt prefix
+	var encPrefix string
+	var err error
+	if prefix != "" {
+		encPrefix, err = s.encryptor.EncryptPrefix(prefix)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Encrypt key marker (it's a full key, not a prefix)
+	var encKeyMarker string
+	if keyMarker != "" {
+		encKeyMarker, err = s.encryptor.EncryptPath(keyMarker)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	slog.Info("LIST-VERSIONS", "bucket", bucket, "prefix", prefix, "encrypted_prefix", encPrefix)
+
+	result, err := s.backend.ListObjectVersions(ctx, bucket, encPrefix, encKeyMarker, versionIdMarker, maxKeys)
+	if err != nil {
+		return nil, err
+	}
+
+	// Decrypt keys and correct sizes
+	decrypted := &types.ListVersionsResult{
+		IsTruncated:         result.IsTruncated,
+		NextVersionIdMarker: result.NextVersionIdMarker,
+	}
+
+	// Decrypt next key marker
+	if result.NextKeyMarker != "" {
+		if decKey, err := s.encryptor.DecryptPath(result.NextKeyMarker); err == nil {
+			decrypted.NextKeyMarker = decKey
+		}
+	}
+
+	// Decrypt versions
+	for _, v := range result.Versions {
+		decKey, err := s.encryptor.DecryptPath(v.Key)
+		if err != nil {
+			continue // Skip objects we can't decrypt
+		}
+
+		decrypted.Versions = append(decrypted.Versions, types.ObjectVersion{
+			Key:          decKey,
+			VersionId:    v.VersionId,
+			IsLatest:     v.IsLatest,
+			LastModified: v.LastModified,
+			ETag:         v.ETag,
+			Size:         s.encryptor.CalcPlaintextSize(v.Size),
+		})
+	}
+
+	// Decrypt delete markers
+	for _, dm := range result.DeleteMarkers {
+		decKey, err := s.encryptor.DecryptPath(dm.Key)
+		if err != nil {
+			continue
+		}
+
+		decrypted.DeleteMarkers = append(decrypted.DeleteMarkers, types.ObjectVersion{
+			Key:            decKey,
+			VersionId:      dm.VersionId,
+			IsLatest:       dm.IsLatest,
+			LastModified:   dm.LastModified,
+			IsDeleteMarker: true,
+		})
+	}
+
+	// Decrypt common prefixes
 	for _, p := range result.CommonPrefixes {
 		decPrefix, err := s.encryptor.DecryptPath(p)
 		if err != nil {

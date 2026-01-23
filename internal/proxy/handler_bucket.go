@@ -47,6 +47,12 @@ func (h *Handler) handleBucketDelete(w http.ResponseWriter, r *http.Request) {
 
 // handleListObjects handles GET /{bucket}
 func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request) {
+	// Check for versions query parameter
+	if r.URL.Query().Has("versions") {
+		h.handleListObjectVersions(w, r)
+		return
+	}
+
 	// Check for lifecycle query parameter
 	if r.URL.Query().Has("lifecycle") {
 		h.handleBucketLifecycle(w, r)

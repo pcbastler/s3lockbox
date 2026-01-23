@@ -23,9 +23,14 @@ type S3Backend interface {
 	PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string, metadata map[string]string) error
 	GetObject(ctx context.Context, bucket, key string) (io.ReadCloser, *types.ObjectMeta, error)
 	GetObjectRange(ctx context.Context, bucket, key string, start, end int64) (io.ReadCloser, error)
-	DeleteObject(ctx context.Context, bucket, key string) error
+	DeleteObject(ctx context.Context, bucket, key string) (*types.DeleteResult, error)
 	HeadObject(ctx context.Context, bucket, key string) (*types.ObjectMeta, error)
 	CopyObject(ctx context.Context, srcBucket, srcKey, dstBucket, dstKey string) error
+
+	// Version-aware operations
+	GetObjectVersion(ctx context.Context, bucket, key, versionId string) (io.ReadCloser, *types.ObjectMeta, error)
+	HeadObjectVersion(ctx context.Context, bucket, key, versionId string) (*types.ObjectMeta, error)
+	DeleteObjectVersion(ctx context.Context, bucket, key, versionId string) (*types.DeleteResult, error)
 
 	// Bucket operations
 	HeadBucket(ctx context.Context, bucket string) error
@@ -33,6 +38,7 @@ type S3Backend interface {
 
 	// Listing
 	ListObjects(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error)
+	ListObjectVersions(ctx context.Context, bucket, prefix, keyMarker, versionIdMarker string, maxKeys int) (*types.ListVersionsResult, error)
 
 	// Multipart
 	CreateMultipartUpload(ctx context.Context, bucket, key, contentType string, metadata map[string]string) (string, error)

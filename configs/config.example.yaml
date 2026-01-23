@@ -249,6 +249,22 @@ features:
   lifecycle:
     enabled: false
 
+  # S3 Object Versioning support
+  # When enabled, supports ?versionId parameter on GET/HEAD/DELETE
+  # and returns x-amz-version-id headers from the backend.
+  # Also enables GET /{bucket}?versions for listing object versions.
+  #
+  # Requirements:
+  #   - Versioning must be enabled on the backend bucket
+  #   - Backend must support S3 versioning (AWS S3, MinIO, etc.)
+  #
+  # If the backend bucket doesn't have versioning enabled, requests with
+  # ?versionId will return the backend's error response transparently.
+  #
+  # Default: disabled
+  versioning:
+    enabled: false
+
 # =============================================================================
 # TLS Settings (Optional)
 # =============================================================================

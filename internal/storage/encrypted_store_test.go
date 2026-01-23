@@ -117,7 +117,7 @@ func TestStore_Delete(t *testing.T) {
 		t.Fatalf("Put failed: %v", err)
 	}
 
-	err = store.Delete(ctx, testBucket, "delete/file.txt")
+	_, err = store.Delete(ctx, testBucket, "delete/file.txt")
 	if err != nil {
 		t.Fatalf("Delete failed: %v", err)
 	}
