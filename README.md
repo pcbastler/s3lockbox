@@ -16,27 +16,39 @@ An S3-compatible proxy that transparently encrypts all data (paths and contents)
 ## Features
 
 - **Path Encryption**: Object keys are encrypted and encoded, hiding your directory structure
-- **Content Encryption**: All object data is encrypted using AES-256-GCM
+- **Content Encryption**: All object data is encrypted using Google Tink Streaming AEAD (AES-256-GCM-HKDF)
 - **S3-Compatible API**: Works with existing S3 clients and tools
 - **Multipart Upload Support**: Handle large files with encrypted multipart uploads
 - **Range Requests**: Efficient partial reads of encrypted content
 - **Presigned URLs**: Generate temporary access URLs without exposing credentials
+- **Key Rotation**: Multi-key support with seamless key rotation via Tink keysets
+- **Local Decryption**: CLI tool for offline decryption without the proxy
 - **Multi-Provider Support**: Works with AWS S3, Hetzner, Wasabi, Backblaze B2, Cloudflare R2, MinIO, and more
 
 ## Quick Start
 
-### 1. Generate encryption keys
+### 1. Generate encryption keyset
+
+**Using the CLI (recommended):**
 
 ```bash
-make generate-keys
+make build-cli
+./bin/s3lockbox keyset generate --output keys/keyset.json
+chmod 600 keys/keyset.json
 ```
 
-This creates `keys/master.key` and `keys/presign.key` with proper permissions.
-
-For new deployments with HKDF enabled (recommended), also generate a salt:
+**Or using make:**
 
 ```bash
-head -c 32 /dev/urandom > keys/hkdf.salt && chmod 600 keys/hkdf.salt
+make generate-keyset
+```
+
+This creates a Tink keyset with AES-256-GCM-HKDF streaming encryption.
+
+Also generate a presign secret (optional, for presigned URLs):
+
+```bash
+head -c 32 /dev/urandom > keys/presign.key && chmod 600 keys/presign.key
 ```
 
 ### 2. Configure
@@ -51,7 +63,14 @@ Or use environment variables with Docker (see `.env.example`).
 
 ### 3. Run
 
-**Local:**
+**Using the CLI (recommended):**
+
+```bash
+make build-cli
+./bin/s3lockbox serve -config config.yaml
+```
+
+**Using the legacy binary:**
 
 ```bash
 make build
@@ -76,12 +95,29 @@ Key settings:
 |---------|-------------|
 | `listen` | Address and port to bind (e.g., `127.0.0.1:9000`) |
 | `public_url` | Public URL for presigned URLs |
-| `encryption.key_file` | Path to 32-byte master encryption key |
-| `encryption.use_hkdf` | Enable HKDF key derivation (recommended for new deployments) |
-| `encryption.salt_file` | Path to HKDF salt file (optional, recommended with `use_hkdf`) |
+| `encryption.keyset_file` | Path to Tink keyset JSON file (recommended) |
+| `encryption.key_file` | Path to 32-byte master key (legacy mode) |
 | `backend.endpoint` | S3-compatible endpoint URL |
 | `backend.region` | S3 region |
 | `presign.secret_file` | Path to presign HMAC secret (optional) |
+
+### Encryption Modes
+
+**Tink Mode (recommended for new deployments):**
+
+```yaml
+encryption:
+  keyset_file: "/etc/s3lockbox/keyset.json"
+```
+
+**Legacy Mode (for existing deployments):**
+
+```yaml
+encryption:
+  key_file: "/etc/s3lockbox/master.key"
+  use_hkdf: true
+  salt_file: "/etc/s3lockbox/hkdf.salt"
+```
 
 ## API
 
@@ -185,13 +221,36 @@ make test-s3-all
 
 **Tip:** Store environment variables in a `.env` file and load them with `source .env` before running tests.
 
+## CLI Tool
+
+The `s3lockbox` CLI provides keyset management and local encryption/decryption:
+
+```bash
+# Keyset management
+s3lockbox keyset generate --output keyset.json   # Create new keyset
+s3lockbox keyset list --keyset keyset.json       # Show keys in keyset
+s3lockbox keyset rotate --keyset keyset.json     # Add new primary key
+s3lockbox keyset add-key --keyset keyset.json    # Add non-primary key
+
+# Local encryption/decryption
+s3lockbox encrypt -k keyset.json -i plain.txt -o encrypted.bin
+s3lockbox decrypt -k keyset.json -i encrypted.bin -o plain.txt
+
+# Streaming (stdin/stdout)
+cat file.txt | s3lockbox encrypt -k keyset.json > encrypted.bin
+s3lockbox decrypt -k keyset.json < encrypted.bin
+
+# Start proxy server
+s3lockbox serve -config config.yaml
+```
+
 ## Security
 
-- **Master Key**: Back up your master key securely. Lost key = lost data (unrecoverable).
-- **HKDF Key Derivation**: New deployments should enable `use_hkdf: true` for best practice key separation.
+- **Keyset Backup**: Back up your keyset file securely. Lost keyset = lost data (unrecoverable).
+- **Key Rotation**: Use `keyset rotate` to add new keys. Old keys remain for decryption.
 - **Key Isolation**: Use separate keys for encryption and presigning.
-- **File Permissions**: Key files should be `chmod 600`.
-- Never commit keys or `.env` files to version control.
+- **File Permissions**: Keyset and key files should be `chmod 600`.
+- Never commit keys, keysets, or `.env` files to version control.
 
 ## License
 

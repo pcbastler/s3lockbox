@@ -1,7 +1,8 @@
-.PHONY: build test clean run deps lint container test-s3-compat test-s3-all
+.PHONY: build build-cli test clean run deps lint container test-s3-compat test-s3-all generate-keyset
 
-# Binary name
+# Binary names
 BINARY=s3proxy
+CLI_BINARY=s3lockbox
 
 # Container settings
 IMAGE_NAME=s3lockbox
@@ -24,19 +25,27 @@ COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME=$(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 LDFLAGS=-ldflags "-X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)"
 
-# Build the project
+# Build the legacy proxy binary
 build:
 	@mkdir -p $(BUILD_DIR)
 	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY) ./cmd/s3proxy
 
+# Build the CLI tool (recommended)
+build-cli:
+	@mkdir -p $(BUILD_DIR)
+	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY) ./cmd/s3lockbox
+
+# Build both binaries
+build-both: build build-cli
+
 # Build for multiple platforms
 build-all:
 	@mkdir -p $(BUILD_DIR)
-	GOOS=linux GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-linux-amd64 ./cmd/s3proxy
-	GOOS=linux GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-linux-arm64 ./cmd/s3proxy
-	GOOS=darwin GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-darwin-amd64 ./cmd/s3proxy
-	GOOS=darwin GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-darwin-arm64 ./cmd/s3proxy
-	GOOS=windows GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-windows-amd64.exe ./cmd/s3proxy
+	GOOS=linux GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-linux-amd64 ./cmd/s3lockbox
+	GOOS=linux GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-linux-arm64 ./cmd/s3lockbox
+	GOOS=darwin GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-darwin-amd64 ./cmd/s3lockbox
+	GOOS=darwin GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-darwin-arm64 ./cmd/s3lockbox
+	GOOS=windows GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-windows-amd64.exe ./cmd/s3lockbox
 
 # Run tests
 test:
@@ -77,7 +86,16 @@ lint:
 run: build
 	./$(BUILD_DIR)/$(BINARY) -config config.yaml
 
-# Generate encryption keys
+# Generate Tink keyset (recommended for new deployments)
+generate-keyset: build-cli
+	@mkdir -p keys
+	@./$(BUILD_DIR)/$(CLI_BINARY) keyset generate --output keys/keyset.json
+	@chmod 600 keys/keyset.json
+	@head -c 32 /dev/urandom > keys/presign.key
+	@chmod 600 keys/presign.key
+	@echo "Keyset and presign key generated in keys/ directory"
+
+# Generate legacy encryption keys (for backwards compatibility)
 generate-keys:
 	@mkdir -p keys
 	@head -c 32 /dev/urandom > keys/master.key
@@ -215,8 +233,10 @@ test-s3-all:
 # Help
 help:
 	@echo "Available targets:"
-	@echo "  build          - Build the binary"
-	@echo "  build-all      - Build for all platforms"
+	@echo "  build          - Build the legacy proxy binary"
+	@echo "  build-cli      - Build the CLI tool (recommended)"
+	@echo "  build-both     - Build both binaries"
+	@echo "  build-all      - Build CLI for all platforms"
 	@echo "  test           - Run tests"
 	@echo "  test-coverage  - Run tests with coverage report"
 	@echo "  test-s3-compat - Run S3 compatibility check with report (requires S3 env vars)"
@@ -228,6 +248,7 @@ help:
 	@echo "  vet            - Run go vet"
 	@echo "  lint           - Run linter"
 	@echo "  run            - Build and run with config.yaml"
-	@echo "  generate-keys  - Generate encryption keys"
+	@echo "  generate-keyset- Generate Tink keyset (recommended)"
+	@echo "  generate-keys  - Generate legacy encryption keys"
 	@echo "  dev            - Run with auto-reload (requires air)"
 	@echo "  container      - Build Docker container"
