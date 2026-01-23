@@ -22,12 +22,18 @@ type Config struct {
 
 // EncryptionConfig holds encryption-related settings.
 type EncryptionConfig struct {
-	KeyFile   string `yaml:"key_file"`
-	SaltFile  string `yaml:"salt_file"`  // Optional: HKDF salt file for key derivation
-	UseHKDF   bool   `yaml:"use_hkdf"`   // Enable HKDF key derivation (default: false for backwards compat)
-	Key       []byte `yaml:"-"`          // Loaded at runtime
-	Salt      []byte `yaml:"-"`          // Loaded at runtime (optional)
-	ChunkSize int    `yaml:"chunk_size"` // Plaintext chunk size in bytes (default: 65536)
+	// Tink v2 keyset configuration (preferred)
+	KeysetFile    string `yaml:"keyset_file"`     // Path to Tink keyset JSON file
+	KeysetKEKFile string `yaml:"keyset_kek_file"` // Optional: KEK file to decrypt keyset
+
+	// Legacy configuration (for backwards compatibility)
+	KeyFile  string `yaml:"key_file"`
+	SaltFile string `yaml:"salt_file"` // Optional: HKDF salt file for key derivation
+	UseHKDF  bool   `yaml:"use_hkdf"`  // Enable HKDF key derivation (default: false for backwards compat)
+	Key      []byte `yaml:"-"`         // Loaded at runtime
+	Salt     []byte `yaml:"-"`         // Loaded at runtime (optional)
+
+	ChunkSize int `yaml:"chunk_size"` // Plaintext chunk size in bytes (default: 65536)
 }
 
 // BackendConfig holds S3 backend connection settings.
@@ -67,8 +73,8 @@ func Load(path string) (*Config, error) {
 	// Set defaults
 	cfg.setDefaults()
 
-	// Load encryption key
-	if cfg.Encryption.KeyFile != "" {
+	// Load encryption key (skip if using Tink keyset)
+	if cfg.Encryption.KeysetFile == "" && cfg.Encryption.KeyFile != "" {
 		key, err := LoadKey(cfg.Encryption.KeyFile)
 		if err != nil {
 			return nil, fmt.Errorf("load encryption key: %w", err)
@@ -76,8 +82,8 @@ func Load(path string) (*Config, error) {
 		cfg.Encryption.Key = key
 	}
 
-	// Load HKDF salt if configured
-	if cfg.Encryption.SaltFile != "" {
+	// Load HKDF salt if configured (only for legacy mode)
+	if cfg.Encryption.KeysetFile == "" && cfg.Encryption.SaltFile != "" {
 		salt, err := os.ReadFile(cfg.Encryption.SaltFile)
 		if err != nil {
 			return nil, fmt.Errorf("load hkdf salt: %w", err)
@@ -119,8 +125,9 @@ func (c *Config) setDefaults() {
 
 // Validate checks configuration for completeness and correctness.
 func (c *Config) Validate() error {
-	if len(c.Encryption.Key) != types.AES256KeySize {
-		return fmt.Errorf("encryption key must be %d bytes, got %d", types.AES256KeySize, len(c.Encryption.Key))
+	// Either keyset_file or key_file must be provided
+	if c.Encryption.KeysetFile == "" && len(c.Encryption.Key) != types.AES256KeySize {
+		return fmt.Errorf("encryption key must be %d bytes, got %d (or use keyset_file for Tink v2)", types.AES256KeySize, len(c.Encryption.Key))
 	}
 
 	// Validate chunk size (min 1KB, max 16MB)
