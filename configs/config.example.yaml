@@ -119,6 +119,134 @@ multipart:
   cleanup_interval: 3600
 
 # =============================================================================
+# Logging Settings (Optional)
+# =============================================================================
+
+logging:
+  # Log level: debug, info, warn, error
+  # Default: info
+  level: "info"
+
+  # Log format: text, json
+  # Use "json" for structured logging in production (better for log aggregation)
+  # Use "text" for human-readable output during development
+  # Default: text
+  format: "text"
+
+# =============================================================================
+# Server Settings (Optional)
+# =============================================================================
+
+server:
+  # Trusted proxy CIDR ranges for X-Forwarded-For header processing
+  # Only proxies in these ranges will have their X-Forwarded-For headers trusted
+  # Common private network ranges are listed below
+  # trusted_proxies:
+  #   - "10.0.0.0/8"
+  #   - "172.16.0.0/12"
+  #   - "192.168.0.0/16"
+  #   - "127.0.0.1/32"
+
+  # Maximum request body size
+  # Supports units: B, KB, MB, GB, TB (case-insensitive)
+  # Default: no limit
+  # max_request_body: "5GB"
+
+# =============================================================================
+# Metrics Settings (Optional)
+# =============================================================================
+
+# Prometheus metrics endpoint for monitoring
+
+metrics:
+  # Enable Prometheus metrics endpoint
+  # Default: false
+  enabled: false
+
+  # Path for the metrics endpoint
+  # Default: /_metrics
+  path: "/_metrics"
+
+# =============================================================================
+# Rate Limiting Settings (Optional)
+# =============================================================================
+
+# Protect against excessive requests
+
+rate_limit:
+  # Enable rate limiting
+  # Default: false
+  enabled: false
+
+  # Maximum requests per second (averaged over time)
+  # Default: 100
+  requests_per_second: 100
+
+  # Burst size (maximum requests allowed in a short burst)
+  # Default: 200
+  burst: 200
+
+# =============================================================================
+# Audit Logging Settings (Optional)
+# =============================================================================
+
+# Log all requests for compliance and debugging
+
+audit:
+  # Enable audit logging
+  # Default: false
+  enabled: false
+
+  # Output destination: "log" (to application log) or "file" (separate file)
+  # Default: log
+  output: "log"
+
+  # File path for audit log (only used if output: file)
+  # file_path: "/var/log/s3lockbox/audit.log"
+
+# =============================================================================
+# Backend Connection Settings (Optional)
+# =============================================================================
+
+# Fine-tune S3 backend connection behavior
+# These settings are nested under 'backend:'
+
+# backend:
+#   # ... (endpoint, region, access_key, etc. as above)
+#
+#   # Retry settings for transient S3 errors
+#   retry:
+#     # Enable automatic retry for transient errors
+#     # Default: false
+#     enabled: false
+#
+#     # Maximum number of retry attempts
+#     # Default: 3
+#     max_retries: 3
+#
+#     # Base delay in milliseconds (doubles with each retry)
+#     # Default: 100
+#     base_delay_ms: 100
+#
+#     # Maximum delay in milliseconds (cap for exponential backoff)
+#     # Default: 5000
+#     max_delay_ms: 5000
+#
+#   # HTTP connection pool settings
+#   connection:
+#     # Maximum idle connections in the pool
+#     # Default: 100
+#     max_idle_conns: 100
+#
+#     # Maximum idle connections per host
+#     # Default: 100
+#     max_idle_conns_per_host: 100
+#
+#     # Idle connection timeout in seconds
+#     # Default: 90
+#     idle_conn_timeout: 90
+
+# =============================================================================
 # Example Configurations for Different Providers
 # =============================================================================
 
