@@ -187,6 +187,19 @@ func (m *MockS3Backend) HeadBucket(ctx context.Context, bucket string) error {
 	return nil
 }
 
+// ListBuckets returns all bucket names.
+func (m *MockS3Backend) ListBuckets(ctx context.Context) ([]string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var buckets []string
+	for name := range m.buckets {
+		buckets = append(buckets, name)
+	}
+	sort.Strings(buckets)
+	return buckets, nil
+}
+
 // ListObjects lists objects with prefix filtering.
 func (m *MockS3Backend) ListObjects(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error) {
 	m.mu.RLock()

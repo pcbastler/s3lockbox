@@ -78,24 +78,76 @@ docker-compose up -d
 
 ## Configuration
 
-See [configs/config.example.yaml](configs/config.example.yaml) for all options with detailed documentation.
+S3 Lockbox can be configured via YAML file or environment variables.
 
-Key settings:
+### Config File
 
-| Setting | Description |
-|---------|-------------|
-| `listen` | Address and port to bind (e.g., `127.0.0.1:9000`) |
-| `public_url` | Public URL for presigned URLs |
-| `encryption.keyset_file` | Path to Tink keyset JSON file (required) |
-| `backend.endpoint` | S3-compatible endpoint URL |
-| `backend.region` | S3 region |
-| `presign.secret_file` | Path to presign HMAC secret (optional) |
-
-Example configuration:
+See [configs/config.example.yaml](configs/config.example.yaml) for all options.
 
 ```yaml
+listen: "127.0.0.1:9000"
+public_url: "https://s3proxy.example.local"
+
 encryption:
   keyset_file: "/etc/s3lockbox/keyset.json"
+  # keyset_kek_file: "/etc/s3lockbox/keyset-kek.json"  # optional KEK
+
+backend:
+  endpoint: "https://s3.eu-central-1.amazonaws.com"
+  region: "eu-central-1"
+  access_key: ""                    # or set directly
+  secret_key: ""
+  access_key_env: "AWS_ACCESS_KEY_ID"      # read from env (recommended)
+  secret_key_env: "AWS_SECRET_ACCESS_KEY"
+
+presign:  # optional
+  secret_file: "/etc/s3lockbox/presign.key"
+  max_expiry: 86400  # 24 hours
+```
+
+### Environment Variables
+
+For Docker or containerized deployments, use environment variables (see [.env.example](.env.example)):
+
+| Variable | Description | Example |
+|----------|-------------|---------|
+| `S3LOCKBOX_LISTEN` | Listen address | `0.0.0.0:9000` |
+| `S3LOCKBOX_PUBLIC_URL` | Public URL for presigned URLs | `https://s3proxy.example.local` |
+| `S3LOCKBOX_KEYSET_FILE` | Path to Tink keyset | `/keys/keyset.json` |
+| `S3LOCKBOX_KEYSET_KEK_FILE` | Path to KEK file (optional) | `/keys/keyset-kek.json` |
+| `S3LOCKBOX_ENDPOINT` | S3 endpoint URL | `https://s3.eu-central-1.amazonaws.com` |
+| `S3LOCKBOX_REGION` | S3 region | `eu-central-1` |
+| `AWS_ACCESS_KEY_ID` | S3 access key | `AKIAIOSFODNN7EXAMPLE` |
+| `AWS_SECRET_ACCESS_KEY` | S3 secret key | `wJalrXUtnFEMI/...` |
+| `S3LOCKBOX_PRESIGN_SECRET_FILE` | Presign secret path | `/keys/presign.key` |
+| `S3LOCKBOX_PRESIGN_MAX_EXPIRY` | Max presign expiry (seconds) | `86400` |
+
+### Provider Examples
+
+```bash
+# AWS S3
+S3LOCKBOX_ENDPOINT=https://s3.eu-central-1.amazonaws.com
+S3LOCKBOX_REGION=eu-central-1
+
+# Hetzner Object Storage
+S3LOCKBOX_ENDPOINT=https://fsn1.your-objectstorage.com
+S3LOCKBOX_REGION=fsn1
+
+# Wasabi
+S3LOCKBOX_ENDPOINT=https://s3.eu-central-1.wasabisys.com
+S3LOCKBOX_REGION=eu-central-1
+
+# Backblaze B2
+S3LOCKBOX_ENDPOINT=https://s3.us-west-004.backblazeb2.com
+S3LOCKBOX_REGION=us-west-004
+
+# Cloudflare R2
+S3LOCKBOX_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+S3LOCKBOX_REGION=auto
+
+# MinIO
+S3LOCKBOX_ENDPOINT=http://minio:9000
+S3LOCKBOX_REGION=us-east-1
 ```
 
 ## API
@@ -202,25 +254,102 @@ make test-s3-all
 
 ## CLI Tool
 
-The `s3lockbox` CLI provides keyset management and local encryption/decryption:
+The `s3lockbox` CLI provides keyset management, local encryption/decryption, and direct S3 operations.
+
+### Keyset Management
 
 ```bash
-# Keyset management
 s3lockbox keyset generate --output keyset.json   # Create new keyset
 s3lockbox keyset list --keyset keyset.json       # Show keys in keyset
 s3lockbox keyset rotate --keyset keyset.json     # Add new primary key
 s3lockbox keyset add-key --keyset keyset.json    # Add non-primary key
+```
 
-# Local encryption/decryption
-s3lockbox encrypt -k keyset.json -i plain.txt -o encrypted.bin
-s3lockbox decrypt -k keyset.json -i encrypted.bin -o plain.txt
+### Local Encryption/Decryption
+
+Encrypt and decrypt files locally without the proxy server. Uses the same internal format as put/get commands, so files are fully compatible.
+
+**Typical workflow - offline decryption of S3 data:**
+```bash
+# Download raw encrypted file from S3
+s3lockbox get -u -c config.yaml mybucket/secret.txt ./secret.enc
+
+# Decrypt locally (on a different machine, offline, etc.)
+s3lockbox decrypt -c config.yaml secret.enc secret.txt
+s3lockbox decrypt -c config.yaml secret.enc -          # to stdout
+```
+
+**Local encryption for manual upload:**
+```bash
+# Encrypt locally
+s3lockbox encrypt -c config.yaml plaintext.txt encrypted.bin
+
+# Upload raw to S3 (readable via proxy)
+aws s3 cp encrypted.bin s3://mybucket/path/file.txt
+```
+
+**General usage:**
+```bash
+# Using config file (reads keyset path from config)
+s3lockbox encrypt -c config.yaml input.txt output.enc
+s3lockbox decrypt -c config.yaml output.enc decrypted.txt
+
+# Using keyset directly
+s3lockbox encrypt -k keyset.json input.txt output.enc
+s3lockbox decrypt -k keyset.json output.enc decrypted.txt
 
 # Streaming (stdin/stdout)
 cat file.txt | s3lockbox encrypt -k keyset.json > encrypted.bin
 s3lockbox decrypt -k keyset.json < encrypted.bin
+```
 
-# Start proxy server
-s3lockbox serve -config config.yaml
+### Direct S3 Operations
+
+Interact directly with encrypted S3 storage without running the proxy:
+
+```bash
+# Upload files
+s3lockbox put -c config.yaml ./local.txt mybucket/remote/path.txt
+s3lockbox put -c config.yaml --progress ./large.bin mybucket/data/large.bin
+s3lockbox put -c config.yaml -r ./folder/ mybucket/backup/     # recursive
+
+# Download files
+s3lockbox get -c config.yaml mybucket/path/file.txt ./output.txt
+s3lockbox get -c config.yaml mybucket/path/file.txt ./downloads/  # auto-name
+s3lockbox get -c config.yaml mybucket/path/file.txt -             # stdout
+s3lockbox get -c config.yaml -r mybucket/folder/ ./local/         # recursive
+s3lockbox get -c config.yaml -u mybucket/path/file.txt ./raw.enc  # unencrypted
+
+# List objects
+s3lockbox list -c config.yaml mybucket                    # list root
+s3lockbox list -c config.yaml mybucket data/              # list prefix
+s3lockbox list -c config.yaml -l mybucket                 # long format
+s3lockbox list -c config.yaml -lr mybucket                # recursive + long
+
+# Show object info
+s3lockbox info -c config.yaml mybucket path/to/file.txt
+
+# List buckets
+s3lockbox buckets -c config.yaml
+```
+
+**Command Flags:**
+
+| Flag | Commands | Description |
+|------|----------|-------------|
+| `-c, --config` | all | Path to config file (default: `config.yaml`) |
+| `-r, --recursive` | put, get, list | Process directories/prefixes recursively |
+| `--progress` | put, get | Show progress bar with transfer speed |
+| `-u, --unencrypted` | get | Download raw encrypted data without decryption |
+| `-l, --long` | list | Long listing format (size, date) |
+| `-t, --content-type` | put | Override Content-Type (auto-detected by default) |
+
+### Proxy Server
+
+Start the S3-compatible proxy server:
+
+```bash
+s3lockbox serve -c config.yaml
 ```
 
 ## Security
