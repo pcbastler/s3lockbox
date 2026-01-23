@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -38,9 +38,8 @@ The server requires a configuration file specifying:
 			return err
 		}
 
-		log.Printf("Starting S3 Lockbox %s (commit=%s)", version, commit)
-		log.Printf("Listen: %s", cfg.Listen)
-		log.Printf("Backend: %s", cfg.Backend.Endpoint)
+		slog.Info("starting S3 Lockbox", "version", version, "commit", commit)
+		slog.Info("configuration", "listen", cfg.Listen, "backend", cfg.Backend.Endpoint)
 
 		ctx := context.Background()
 
@@ -51,7 +50,7 @@ The server requires a configuration file specifying:
 		}
 
 		// Create crypto components using Tink keyset
-		log.Printf("Using Tink keyset: %s", cfg.Encryption.KeysetFile)
+		slog.Info("using Tink keyset", "path", cfg.Encryption.KeysetFile)
 
 		km, err := crypto.NewKeyManager(crypto.KeyManagerConfig{
 			KeysetPath: cfg.Encryption.KeysetFile,
@@ -77,7 +76,7 @@ The server requires a configuration file specifying:
 			return err
 		}
 
-		log.Printf("Primary key ID: %d, Segment size: %d bytes", km.PrimaryKeyID(), km.SegmentSize())
+		slog.Info("crypto initialized", "primary_key_id", km.PrimaryKeyID(), "segment_size", km.SegmentSize())
 
 		// Create encryption orchestrator
 		encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
@@ -89,13 +88,13 @@ The server requires a configuration file specifying:
 			UploadTTL:       time.Duration(cfg.Multipart.TTL) * time.Second,
 			CleanupInterval: time.Duration(cfg.Multipart.CleanupInterval) * time.Second,
 		})
-		log.Printf("Multipart upload TTL: %ds, cleanup interval: %ds", cfg.Multipart.TTL, cfg.Multipart.CleanupInterval)
+		slog.Info("multipart config", "ttl_seconds", cfg.Multipart.TTL, "cleanup_interval_seconds", cfg.Multipart.CleanupInterval)
 
 		// Create presign service (optional)
 		var presign proxy.PresignService
 		if len(cfg.Presign.Secret) > 0 {
-			presign = proxy.NewPresignService(cfg.Presign.Secret, cfg.PublicURL, cfg.Presign.MaxExpiry)
-			log.Printf("Presigned URLs enabled (max expiry: %ds)", cfg.Presign.MaxExpiry)
+			presign = proxy.NewPresignService(cfg.Presign.Secret, cfg.PublicURL, cfg.Presign.MaxExpiry, cfg.Presign.BindIP)
+			slog.Info("presigned URLs enabled", "max_expiry_seconds", cfg.Presign.MaxExpiry, "bind_ip", cfg.Presign.BindIP)
 		} else {
 			presign = &noopPresignService{}
 		}
@@ -114,9 +113,10 @@ The server requires a configuration file specifying:
 
 		// Start server in goroutine
 		go func() {
-			log.Printf("Server listening on %s", cfg.Listen)
+			slog.Info("server listening", "address", cfg.Listen)
 			if err := server.ListenAndServe(); err != http.ErrServerClosed {
-				log.Fatalf("Server error: %v", err)
+				slog.Error("server error", "error", err)
+				os.Exit(1)
 			}
 		}()
 
@@ -125,7 +125,7 @@ The server requires a configuration file specifying:
 		signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 		<-quit
 
-		log.Println("Shutting down server...")
+		slog.Info("shutting down server")
 
 		// Stop the multipart upload cleanup goroutine
 		mpManager.Stop()
@@ -135,10 +135,14 @@ The server requires a configuration file specifying:
 		defer cancel()
 
 		if err := server.Shutdown(shutdownCtx); err != nil {
+			km.Clear()
 			return err
 		}
 
-		log.Println("Server stopped")
+		// Clear sensitive key material from memory
+		km.Clear()
+
+		slog.Info("server stopped")
 		return nil
 	},
 }
@@ -146,7 +150,7 @@ The server requires a configuration file specifying:
 // noopPresignService is a no-op implementation when presigning is disabled.
 type noopPresignService struct{}
 
-func (n *noopPresignService) Generate(bucket, key, method string, expiresIn int) (string, error) {
+func (n *noopPresignService) Generate(bucket, key, method string, expiresIn int, clientIP string) (string, error) {
 	return "", nil
 }
 

@@ -2,7 +2,7 @@ package multipart
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
 	"s3lockbox/internal/backend"
@@ -58,14 +58,14 @@ func (c *TTLCleaner) CleanupAll(ctx context.Context) {
 		return
 	}
 
-	log.Printf("[SHUTDOWN] Cleaning up %d pending uploads", len(states))
+	slog.Info("cleaning up pending uploads on shutdown", "count", len(states))
 
 	for _, state := range states {
 		err := c.backend.AbortMultipartUpload(ctx, state.Bucket, state.EncKey, state.UploadID)
 		if err != nil {
-			log.Printf("[SHUTDOWN] Failed to abort upload %s: %v", state.UploadID, err)
+			slog.Error("failed to abort upload on shutdown", "upload_id", state.UploadID, "error", err)
 		} else {
-			log.Printf("[SHUTDOWN] Aborted pending upload %s", state.UploadID)
+			slog.Info("aborted pending upload on shutdown", "upload_id", state.UploadID)
 		}
 	}
 }
@@ -91,7 +91,7 @@ func (c *TTLCleaner) cleanupExpired() {
 		return
 	}
 
-	log.Printf("[CLEANUP] Found %d expired multipart uploads", len(expired))
+	slog.Info("found expired multipart uploads", "count", len(expired))
 
 	for _, state := range expired {
 		// Try to delete if still expired (write lock, brief)
@@ -106,9 +106,9 @@ func (c *TTLCleaner) cleanupExpired() {
 		cancel()
 
 		if err != nil {
-			log.Printf("[CLEANUP] Failed to abort upload %s: %v", state.UploadID, err)
+			slog.Error("failed to abort expired upload", "upload_id", state.UploadID, "error", err)
 		} else {
-			log.Printf("[CLEANUP] Aborted expired upload %s (bucket=%s)", state.UploadID, state.Bucket)
+			slog.Info("aborted expired upload", "upload_id", state.UploadID, "bucket", state.Bucket)
 		}
 	}
 }

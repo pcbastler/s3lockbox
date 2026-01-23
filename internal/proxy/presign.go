@@ -7,16 +7,19 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // PresignService handles presigned URL generation and validation.
 type PresignService interface {
 	// Generate creates a presigned URL for an operation.
-	Generate(bucket, key, method string, expiresIn int) (string, error)
+	// clientIP is used when IP binding is enabled.
+	Generate(bucket, key, method string, expiresIn int, clientIP string) (string, error)
 
 	// Validate checks if a presigned request is valid.
 	// Returns bucket, key, allowed method, and whether the signature is valid.
@@ -30,6 +33,7 @@ type presignService struct {
 	secret    []byte
 	publicURL string
 	maxExpiry int
+	bindIP    bool
 }
 
 // Query parameter names
@@ -37,27 +41,36 @@ const (
 	paramToken   = "X-Proxy-Token"
 	paramExpires = "X-Proxy-Expires"
 	paramMethod  = "X-Proxy-Method"
+	paramBoundIP = "X-Proxy-IP"
 )
 
 // NewPresignService creates a presign service.
-func NewPresignService(secret []byte, publicURL string, maxExpiry int) PresignService {
+// If bindIP is true, presigned URLs will be bound to the client's IP address.
+func NewPresignService(secret []byte, publicURL string, maxExpiry int, bindIP bool) PresignService {
 	return &presignService{
 		secret:    secret,
 		publicURL: publicURL,
 		maxExpiry: maxExpiry,
+		bindIP:    bindIP,
 	}
 }
 
 // Generate creates a presigned URL for accessing a resource.
-func (p *presignService) Generate(bucket, key, method string, expiresIn int) (string, error) {
+// If IP binding is enabled, the clientIP will be included in the signature.
+func (p *presignService) Generate(bucket, key, method string, expiresIn int, clientIP string) (string, error) {
 	if expiresIn <= 0 || expiresIn > p.maxExpiry {
 		expiresIn = p.maxExpiry
 	}
 
 	expires := time.Now().Unix() + int64(expiresIn)
 
-	// Generate HMAC signature
-	token := p.generateToken(method, bucket, key, expires)
+	// Generate HMAC signature (with IP if binding is enabled)
+	var token string
+	if p.bindIP && clientIP != "" {
+		token = p.generateTokenWithIP(method, bucket, key, expires, clientIP)
+	} else {
+		token = p.generateToken(method, bucket, key, expires)
+	}
 
 	// Build URL
 	path := "/" + bucket + key
@@ -69,6 +82,9 @@ func (p *presignService) Generate(bucket, key, method string, expiresIn int) (st
 	params.Set(paramToken, token)
 	params.Set(paramExpires, strconv.FormatInt(expires, 10))
 	params.Set(paramMethod, method)
+	if p.bindIP && clientIP != "" {
+		params.Set(paramBoundIP, clientIP)
+	}
 
 	return p.publicURL + path + "?" + params.Encode(), nil
 }
@@ -80,6 +96,7 @@ func (p *presignService) Validate(r *http.Request) (bucket, key, method string, 
 	token := query.Get(paramToken)
 	expiresStr := query.Get(paramExpires)
 	method = query.Get(paramMethod)
+	boundIP := query.Get(paramBoundIP)
 
 	if token == "" || expiresStr == "" {
 		return "", "", "", false
@@ -107,8 +124,19 @@ func (p *presignService) Validate(r *http.Request) (bucket, key, method string, 
 		method = r.Method
 	}
 
-	// Verify token
-	expectedToken := p.generateToken(method, bucket, key, expires)
+	// Verify token (with IP check if bound)
+	var expectedToken string
+	if boundIP != "" {
+		// IP-bound URL - verify IP matches
+		clientIP := ExtractClientIP(r)
+		if clientIP != boundIP {
+			return "", "", "", false // IP mismatch
+		}
+		expectedToken = p.generateTokenWithIP(method, bucket, key, expires, boundIP)
+	} else {
+		expectedToken = p.generateToken(method, bucket, key, expires)
+	}
+
 	if !p.verifyToken(token, expectedToken) {
 		return "", "", "", false
 	}
@@ -125,6 +153,17 @@ func (p *presignService) IsPresigned(r *http.Request) bool {
 // generateToken creates an HMAC-SHA256 signature.
 func (p *presignService) generateToken(method, bucket, key string, expires int64) string {
 	data := fmt.Sprintf("%s\n%s\n%s\n%d", method, bucket, key, expires)
+
+	mac := hmac.New(sha256.New, p.secret)
+	mac.Write([]byte(data))
+	signature := mac.Sum(nil)
+
+	return base64.URLEncoding.EncodeToString(signature)
+}
+
+// generateTokenWithIP creates an HMAC-SHA256 signature including the client IP.
+func (p *presignService) generateTokenWithIP(method, bucket, key string, expires int64, clientIP string) string {
+	data := fmt.Sprintf("%s\n%s\n%s\n%d\n%s", method, bucket, key, expires, clientIP)
 
 	mac := hmac.New(sha256.New, p.secret)
 	mac.Write([]byte(data))
@@ -158,4 +197,23 @@ func extractBucketKey(path string) (bucket, key string) {
 	bucket = path
 	key = ""
 	return
+}
+
+// ExtractClientIP gets the client IP from request, handling X-Forwarded-For.
+func ExtractClientIP(r *http.Request) string {
+	// Check X-Forwarded-For header first (for proxied requests)
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		// Take the first IP (original client)
+		if idx := strings.Index(xff, ","); idx != -1 {
+			return strings.TrimSpace(xff[:idx])
+		}
+		return strings.TrimSpace(xff)
+	}
+
+	// Fall back to RemoteAddr
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
