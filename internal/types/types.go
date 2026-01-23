@@ -46,19 +46,48 @@ type S3Object struct {
 
 // ListResult represents a ListObjects response.
 type ListResult struct {
-	Objects       []S3Object
+	Objects        []S3Object
 	CommonPrefixes []string
-	IsTruncated   bool
-	NextToken     string
+	IsTruncated    bool
+	NextToken      string
+}
+
+// ObjectVersion represents a specific version of an object.
+type ObjectVersion struct {
+	Key            string
+	VersionId      string
+	IsLatest       bool
+	LastModified   time.Time
+	ETag           string
+	Size           int64
+	IsDeleteMarker bool
+}
+
+// ListVersionsResult represents a ListObjectVersions response.
+type ListVersionsResult struct {
+	Versions            []ObjectVersion
+	DeleteMarkers       []ObjectVersion
+	CommonPrefixes      []string
+	IsTruncated         bool
+	NextKeyMarker       string
+	NextVersionIdMarker string
 }
 
 // ObjectMeta contains object metadata.
 type ObjectMeta struct {
-	Size         int64
-	ContentType  string
-	ETag         string
-	LastModified time.Time
-	Metadata     map[string]string // Custom metadata from x-amz-meta-* headers
+	Size           int64
+	ContentType    string
+	ETag           string
+	LastModified   time.Time
+	Metadata       map[string]string // Custom metadata from x-amz-meta-* headers
+	VersionId      string            // S3 version ID (empty if versioning not enabled)
+	IsDeleteMarker bool              // True if this is a delete marker
+}
+
+// DeleteResult contains the result of a delete operation.
+type DeleteResult struct {
+	VersionId    string // Version ID of the deleted object or delete marker
+	DeleteMarker bool   // True if a delete marker was created
 }
 
 // CompletedPart represents a completed multipart upload part.
@@ -194,6 +223,11 @@ var (
 		Message:    "Copy source must be in the format /bucket/key",
 		HTTPStatus: 400,
 		Internal:   ErrCodeInvalidCopySource,
+	}
+	ErrMethodNotAllowed = &ProxyError{
+		Code:       "MethodNotAllowed",
+		Message:    "The specified method is not allowed against this resource",
+		HTTPStatus: 405,
 	}
 )
 

@@ -141,16 +141,91 @@ func (m *MockS3Backend) GetObjectRange(ctx context.Context, bucket, key string, 
 }
 
 // DeleteObject removes an object.
-func (m *MockS3Backend) DeleteObject(ctx context.Context, bucket, key string) error {
+func (m *MockS3Backend) DeleteObject(ctx context.Context, bucket, key string) (*types.DeleteResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	if m.buckets[bucket] == nil {
-		return types.ErrNoSuchBucket
+		return nil, types.ErrNoSuchBucket
 	}
 
 	delete(m.buckets[bucket], key)
-	return nil
+	return &types.DeleteResult{}, nil
+}
+
+// GetObjectVersion retrieves a specific version of an object (mock returns current object).
+func (m *MockS3Backend) GetObjectVersion(ctx context.Context, bucket, key, versionId string) (io.ReadCloser, *types.ObjectMeta, error) {
+	// Mock: just return the current object, ignoring version ID
+	body, meta, err := m.GetObject(ctx, bucket, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	meta.VersionId = versionId
+	return body, meta, nil
+}
+
+// HeadObjectVersion retrieves metadata for a specific version (mock returns current metadata).
+func (m *MockS3Backend) HeadObjectVersion(ctx context.Context, bucket, key, versionId string) (*types.ObjectMeta, error) {
+	meta, err := m.HeadObject(ctx, bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	meta.VersionId = versionId
+	return meta, nil
+}
+
+// DeleteObjectVersion removes a specific version (mock just deletes the object).
+func (m *MockS3Backend) DeleteObjectVersion(ctx context.Context, bucket, key, versionId string) (*types.DeleteResult, error) {
+	return m.DeleteObject(ctx, bucket, key)
+}
+
+// ListObjectVersions lists all versions of objects in a bucket (mock returns current objects as versions).
+func (m *MockS3Backend) ListObjectVersions(ctx context.Context, bucket, prefix, keyMarker, versionIdMarker string, maxKeys int) (*types.ListVersionsResult, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, types.ErrNoSuchBucket
+	}
+
+	result := &types.ListVersionsResult{}
+
+	// Collect and sort keys
+	var keys []string
+	for key := range m.buckets[bucket] {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		obj := m.buckets[bucket][key]
+
+		// Apply prefix filter
+		if prefix != "" && !strings.HasPrefix(key, prefix) {
+			continue
+		}
+
+		// Apply key marker
+		if keyMarker != "" && key <= keyMarker {
+			continue
+		}
+
+		result.Versions = append(result.Versions, types.ObjectVersion{
+			Key:          key,
+			VersionId:    "mock-version-1",
+			IsLatest:     true,
+			LastModified: obj.lastMod,
+			ETag:         "\"mock-etag\"",
+			Size:         int64(len(obj.data)),
+		})
+
+		if maxKeys > 0 && len(result.Versions) >= maxKeys {
+			result.IsTruncated = true
+			break
+		}
+	}
+
+	return result, nil
 }
 
 // HeadObject gets object metadata.

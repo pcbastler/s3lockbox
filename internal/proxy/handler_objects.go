@@ -156,23 +156,55 @@ func (h *Handler) doGetObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		return
 	}
 
-	// Check for range request
+	// Check for version ID query parameter
+	versionId := r.URL.Query().Get("versionId")
+
+	// Check for range request (range requests with versioning handled separately)
 	rangeHeader := r.Header.Get("Range")
-	if rangeHeader != "" {
+	if rangeHeader != "" && versionId == "" {
 		h.handleRangeRequest(w, r, bucket, key, rangeHeader)
 		return
 	}
 
-	body, meta, err := h.store.Get(r.Context(), bucket, key)
+	var body io.ReadCloser
+	var meta *types.ObjectMeta
+	var err error
+
+	if versionId != "" {
+		if !h.config.Features.VersioningEnabled() {
+			h.writeError(w, types.ErrNotImplemented)
+			return
+		}
+		body, meta, err = h.store.GetVersion(r.Context(), bucket, key, versionId)
+	} else {
+		body, meta, err = h.store.Get(r.Context(), bucket, key)
+	}
+
 	if err != nil {
 		h.writeError(w, err)
 		return
 	}
+
+	// Handle delete marker
+	if meta.IsDeleteMarker {
+		w.Header().Set("x-amz-delete-marker", "true")
+		if meta.VersionId != "" {
+			w.Header().Set("x-amz-version-id", meta.VersionId)
+		}
+		h.writeError(w, types.ErrMethodNotAllowed)
+		return
+	}
+
 	defer body.Close()
 
 	// Check conditional headers (If-Match, If-None-Match)
 	if meta.ETag != "" && !h.checkConditionalHeaders(w, r, meta.ETag) {
 		return // Response already sent (304 or 412)
+	}
+
+	// Set version ID header if present
+	if meta.VersionId != "" {
+		w.Header().Set("x-amz-version-id", meta.VersionId)
 	}
 
 	// Set headers
@@ -250,9 +282,34 @@ func (h *Handler) handleDeleteObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.Delete(r.Context(), bucket, key); err != nil {
+	versionId := r.URL.Query().Get("versionId")
+
+	var result *types.DeleteResult
+	var err error
+
+	if versionId != "" {
+		if !h.config.Features.VersioningEnabled() {
+			h.writeError(w, types.ErrNotImplemented)
+			return
+		}
+		result, err = h.store.DeleteVersion(r.Context(), bucket, key, versionId)
+	} else {
+		result, err = h.store.Delete(r.Context(), bucket, key)
+	}
+
+	if err != nil {
 		h.writeError(w, err)
 		return
+	}
+
+	// Set version headers if present
+	if result != nil {
+		if result.VersionId != "" {
+			w.Header().Set("x-amz-version-id", result.VersionId)
+		}
+		if result.DeleteMarker {
+			w.Header().Set("x-amz-delete-marker", "true")
+		}
 	}
 
 	w.WriteHeader(http.StatusNoContent)
@@ -268,15 +325,44 @@ func (h *Handler) handleHeadObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	meta, err := h.store.Head(r.Context(), bucket, key)
+	versionId := r.URL.Query().Get("versionId")
+
+	var meta *types.ObjectMeta
+	var err error
+
+	if versionId != "" {
+		if !h.config.Features.VersioningEnabled() {
+			h.writeError(w, types.ErrNotImplemented)
+			return
+		}
+		meta, err = h.store.HeadVersion(r.Context(), bucket, key, versionId)
+	} else {
+		meta, err = h.store.Head(r.Context(), bucket, key)
+	}
+
 	if err != nil {
 		h.writeError(w, err)
+		return
+	}
+
+	// Handle delete marker
+	if meta.IsDeleteMarker {
+		w.Header().Set("x-amz-delete-marker", "true")
+		if meta.VersionId != "" {
+			w.Header().Set("x-amz-version-id", meta.VersionId)
+		}
+		h.writeError(w, types.ErrMethodNotAllowed)
 		return
 	}
 
 	// Check conditional headers (If-Match, If-None-Match)
 	if meta.ETag != "" && !h.checkConditionalHeaders(w, r, meta.ETag) {
 		return // Response already sent (304 or 412)
+	}
+
+	// Set version ID header if present
+	if meta.VersionId != "" {
+		w.Header().Set("x-amz-version-id", meta.VersionId)
 	}
 
 	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))

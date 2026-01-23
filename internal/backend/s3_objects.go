@@ -58,8 +58,39 @@ func (b *s3Backend) GetObject(ctx context.Context, bucket, key string) (io.ReadC
 	}
 
 	meta := &types.ObjectMeta{
-		Size: aws.ToInt64(output.ContentLength),
-		ETag: aws.ToString(output.ETag),
+		Size:      aws.ToInt64(output.ContentLength),
+		ETag:      aws.ToString(output.ETag),
+		VersionId: aws.ToString(output.VersionId),
+	}
+	if output.ContentType != nil {
+		meta.ContentType = *output.ContentType
+	}
+	if output.LastModified != nil {
+		meta.LastModified = *output.LastModified
+	}
+	if len(output.Metadata) > 0 {
+		meta.Metadata = output.Metadata
+	}
+
+	return output.Body, meta, nil
+}
+
+// GetObjectVersion retrieves a specific version of an object from S3.
+func (b *s3Backend) GetObjectVersion(ctx context.Context, bucket, key, versionId string) (io.ReadCloser, *types.ObjectMeta, error) {
+	output, err := b.client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket:    aws.String(bucket),
+		Key:       aws.String(key),
+		VersionId: aws.String(versionId),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	meta := &types.ObjectMeta{
+		Size:           aws.ToInt64(output.ContentLength),
+		ETag:           aws.ToString(output.ETag),
+		VersionId:      aws.ToString(output.VersionId),
+		IsDeleteMarker: aws.ToBool(output.DeleteMarker),
 	}
 	if output.ContentType != nil {
 		meta.ContentType = *output.ContentType
@@ -91,13 +122,37 @@ func (b *s3Backend) GetObjectRange(ctx context.Context, bucket, key string, star
 }
 
 // DeleteObject removes an object from S3.
-func (b *s3Backend) DeleteObject(ctx context.Context, bucket, key string) error {
-	return withRetryNoResult(ctx, b.retryCfg, func() error {
-		_, err := b.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+func (b *s3Backend) DeleteObject(ctx context.Context, bucket, key string) (*types.DeleteResult, error) {
+	return withRetry(ctx, b.retryCfg, func() (*types.DeleteResult, error) {
+		output, err := b.client.DeleteObject(ctx, &s3.DeleteObjectInput{
 			Bucket: aws.String(bucket),
 			Key:    aws.String(key),
 		})
-		return err
+		if err != nil {
+			return nil, err
+		}
+		return &types.DeleteResult{
+			VersionId:    aws.ToString(output.VersionId),
+			DeleteMarker: aws.ToBool(output.DeleteMarker),
+		}, nil
+	})
+}
+
+// DeleteObjectVersion removes a specific version of an object from S3.
+func (b *s3Backend) DeleteObjectVersion(ctx context.Context, bucket, key, versionId string) (*types.DeleteResult, error) {
+	return withRetry(ctx, b.retryCfg, func() (*types.DeleteResult, error) {
+		output, err := b.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket:    aws.String(bucket),
+			Key:       aws.String(key),
+			VersionId: aws.String(versionId),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &types.DeleteResult{
+			VersionId:    aws.ToString(output.VersionId),
+			DeleteMarker: aws.ToBool(output.DeleteMarker),
+		}, nil
 	})
 }
 
@@ -113,8 +168,41 @@ func (b *s3Backend) HeadObject(ctx context.Context, bucket, key string) (*types.
 		}
 
 		meta := &types.ObjectMeta{
-			Size: aws.ToInt64(output.ContentLength),
-			ETag: aws.ToString(output.ETag),
+			Size:      aws.ToInt64(output.ContentLength),
+			ETag:      aws.ToString(output.ETag),
+			VersionId: aws.ToString(output.VersionId),
+		}
+		if output.ContentType != nil {
+			meta.ContentType = *output.ContentType
+		}
+		if output.LastModified != nil {
+			meta.LastModified = *output.LastModified
+		}
+		if len(output.Metadata) > 0 {
+			meta.Metadata = output.Metadata
+		}
+
+		return meta, nil
+	})
+}
+
+// HeadObjectVersion retrieves metadata for a specific version of an object.
+func (b *s3Backend) HeadObjectVersion(ctx context.Context, bucket, key, versionId string) (*types.ObjectMeta, error) {
+	return withRetry(ctx, b.retryCfg, func() (*types.ObjectMeta, error) {
+		output, err := b.client.HeadObject(ctx, &s3.HeadObjectInput{
+			Bucket:    aws.String(bucket),
+			Key:       aws.String(key),
+			VersionId: aws.String(versionId),
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		meta := &types.ObjectMeta{
+			Size:           aws.ToInt64(output.ContentLength),
+			ETag:           aws.ToString(output.ETag),
+			VersionId:      aws.ToString(output.VersionId),
+			IsDeleteMarker: aws.ToBool(output.DeleteMarker),
 		}
 		if output.ContentType != nil {
 			meta.ContentType = *output.ContentType
