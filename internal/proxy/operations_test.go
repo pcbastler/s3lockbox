@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/crypto"
@@ -1367,4 +1368,165 @@ func BenchmarkGetObject(b *testing.B) {
 		io.Copy(io.Discard, reader)
 		reader.Close()
 	}
+}
+
+// =============================================================================
+// TTL Cleanup Tests
+// =============================================================================
+
+func TestUploadTTLCleanup(t *testing.T) {
+	// Test that expired multipart uploads are automatically cleaned up
+	setup := newTestOpsWithTTL(t, 100*time.Millisecond, 50*time.Millisecond)
+
+	// Create upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, "ttl-test.bin", "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Upload a part
+	part := bytes.Repeat([]byte("X"), 1000)
+	_, err = setup.Ops.UploadPart(setup.Ctx, setup.Bucket, "ttl-test.bin", uploadID, 1, bytes.NewReader(part), int64(len(part)))
+	if err != nil {
+		t.Fatalf("UploadPart failed: %v", err)
+	}
+
+	// Verify upload exists
+	if setup.Ops.PendingUploadCount() != 1 {
+		t.Errorf("expected 1 pending upload, got %d", setup.Ops.PendingUploadCount())
+	}
+
+	// Wait for TTL + cleanup interval + some buffer
+	time.Sleep(200 * time.Millisecond)
+
+	// Verify upload was cleaned up
+	if setup.Ops.PendingUploadCount() != 0 {
+		t.Errorf("expected 0 pending uploads after TTL, got %d", setup.Ops.PendingUploadCount())
+	}
+}
+
+func TestUploadAccessResetsTimer(t *testing.T) {
+	// Test that accessing an upload resets its TTL
+	setup := newTestOpsWithTTL(t, 150*time.Millisecond, 50*time.Millisecond)
+
+	// Create upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, "ttl-reset-test.bin", "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Wait 100ms (less than TTL but significant)
+	time.Sleep(100 * time.Millisecond)
+
+	// Upload a part (should reset TTL)
+	part := bytes.Repeat([]byte("Y"), 1000)
+	_, err = setup.Ops.UploadPart(setup.Ctx, setup.Bucket, "ttl-reset-test.bin", uploadID, 1, bytes.NewReader(part), int64(len(part)))
+	if err != nil {
+		t.Fatalf("UploadPart failed: %v", err)
+	}
+
+	// Wait another 100ms (would have exceeded original TTL)
+	time.Sleep(100 * time.Millisecond)
+
+	// Upload should still exist because the timer was reset
+	if setup.Ops.PendingUploadCount() != 1 {
+		t.Errorf("expected 1 pending upload (timer should have been reset), got %d", setup.Ops.PendingUploadCount())
+	}
+
+	// Now wait for full TTL to expire
+	time.Sleep(200 * time.Millisecond)
+
+	// Should be cleaned up now
+	if setup.Ops.PendingUploadCount() != 0 {
+		t.Errorf("expected 0 pending uploads after full TTL, got %d", setup.Ops.PendingUploadCount())
+	}
+}
+
+func TestCompletedUploadNotCleanedUp(t *testing.T) {
+	// Test that completed uploads are properly removed and not affected by cleanup
+	setup := newTestOpsWithTTL(t, 100*time.Millisecond, 50*time.Millisecond)
+
+	// Create and complete an upload
+	uploadID, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, "complete-test.bin", "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	part := bytes.Repeat([]byte("Z"), 1000)
+	etag, err := setup.Ops.UploadPart(setup.Ctx, setup.Bucket, "complete-test.bin", uploadID, 1, bytes.NewReader(part), int64(len(part)))
+	if err != nil {
+		t.Fatalf("UploadPart failed: %v", err)
+	}
+
+	// Complete the upload
+	err = setup.Ops.CompleteMultipartUpload(setup.Ctx, setup.Bucket, "complete-test.bin", uploadID, []types.CompletedPart{
+		{PartNumber: 1, ETag: etag},
+	})
+	if err != nil {
+		t.Fatalf("CompleteMultipartUpload failed: %v", err)
+	}
+
+	// Upload should be removed immediately after completion
+	if setup.Ops.PendingUploadCount() != 0 {
+		t.Errorf("expected 0 pending uploads after completion, got %d", setup.Ops.PendingUploadCount())
+	}
+
+	// Wait for cleanup interval
+	time.Sleep(200 * time.Millisecond)
+
+	// Should still be 0 (no crash from cleaning up non-existent upload)
+	if setup.Ops.PendingUploadCount() != 0 {
+		t.Errorf("expected 0 pending uploads, got %d", setup.Ops.PendingUploadCount())
+	}
+
+	// Verify the object exists
+	reader, _, err := setup.Ops.GetObject(setup.Ctx, setup.Bucket, "complete-test.bin")
+	if err != nil {
+		t.Fatalf("GetObject failed: %v", err)
+	}
+	reader.Close()
+}
+
+func TestMultipleUploadsCleanup(t *testing.T) {
+	// Test that multiple expired uploads are all cleaned up
+	setup := newTestOpsWithTTL(t, 100*time.Millisecond, 50*time.Millisecond)
+
+	// Create 5 uploads
+	for i := 0; i < 5; i++ {
+		key := fmt.Sprintf("multi-cleanup-%d.bin", i)
+		_, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, key, "")
+		if err != nil {
+			t.Fatalf("CreateMultipartUpload %d failed: %v", i, err)
+		}
+	}
+
+	// Verify all exist
+	if setup.Ops.PendingUploadCount() != 5 {
+		t.Errorf("expected 5 pending uploads, got %d", setup.Ops.PendingUploadCount())
+	}
+
+	// Wait for cleanup
+	time.Sleep(200 * time.Millisecond)
+
+	// All should be cleaned up
+	if setup.Ops.PendingUploadCount() != 0 {
+		t.Errorf("expected 0 pending uploads after cleanup, got %d", setup.Ops.PendingUploadCount())
+	}
+}
+
+func TestGracefulStop(t *testing.T) {
+	// Test that Stop() properly shuts down the cleanup goroutine
+	setup := newTestOpsWithTTL(t, 1*time.Hour, 50*time.Millisecond) // Long TTL
+
+	// Create an upload
+	_, err := setup.Ops.CreateMultipartUpload(setup.Ctx, setup.Bucket, "stop-test.bin", "")
+	if err != nil {
+		t.Fatalf("CreateMultipartUpload failed: %v", err)
+	}
+
+	// Stop should not panic or hang
+	setup.Ops.Stop()
+
+	// Calling Stop again should be safe (no-op)
+	setup.Ops.Stop()
 }

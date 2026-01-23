@@ -76,8 +76,14 @@ The server requires a configuration file specifying:
 
 		log.Printf("Primary key ID: %d, Segment size: %d bytes", km.PrimaryKeyID(), km.SegmentSize())
 
-		// Create operations layer
-		ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)
+		// Create operations layer with TTL cleanup for multipart uploads
+		ops := proxy.NewOperationsWithTTL(
+			s3Backend, pathCrypto, contentCrypto, metaCrypto,
+			proxy.DefaultMinPartSize,
+			time.Duration(cfg.Multipart.TTL)*time.Second,
+			time.Duration(cfg.Multipart.CleanupInterval)*time.Second,
+		)
+		log.Printf("Multipart upload TTL: %ds, cleanup interval: %ds", cfg.Multipart.TTL, cfg.Multipart.CleanupInterval)
 
 		// Create presign service (optional)
 		var presign proxy.PresignService
@@ -114,6 +120,9 @@ The server requires a configuration file specifying:
 		<-quit
 
 		log.Println("Shutting down server...")
+
+		// Stop the multipart upload cleanup goroutine
+		ops.Stop()
 
 		// Graceful shutdown with timeout
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

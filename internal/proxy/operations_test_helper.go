@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/config"
@@ -477,5 +478,61 @@ func findFirstMismatch(t *testing.T, expected, actual []byte) {
 
 	if len(expected) != len(actual) {
 		t.Errorf("lengths differ: expected %d, actual %d", len(expected), len(actual))
+	}
+}
+
+// newTestOpsWithTTL creates Operations with TTL-based cleanup for testing.
+// Uses short TTL and cleanup interval for fast testing.
+func newTestOpsWithTTL(t *testing.T, ttl, cleanupInterval time.Duration) *testOpsSetup {
+	t.Helper()
+
+	cfg := getTestConfig()
+	if cfg != nil && cfg.useRealS3 {
+		t.Skip("Skipping TTL test when running against real S3")
+	}
+
+	ctx := context.Background()
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+
+	pathCrypto, err := crypto.NewPathEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create path encryptor: %v", err)
+	}
+
+	contentCrypto, err := crypto.NewContentEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create content encryptor: %v", err)
+	}
+
+	metaCrypto, err := crypto.NewMetadataEncryptor(key)
+	if err != nil {
+		t.Fatalf("failed to create metadata encryptor: %v", err)
+	}
+
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket("test")
+
+	ops := NewOperationsWithTTL(mockBackend, pathCrypto, contentCrypto, metaCrypto,
+		100, // small minPartSize for testing
+		ttl,
+		cleanupInterval,
+	)
+
+	// Ensure cleanup goroutine is stopped when test ends
+	t.Cleanup(func() {
+		ops.Stop()
+	})
+
+	return &testOpsSetup{
+		Ops:       ops,
+		Backend:   mockBackend,
+		Ctx:       ctx,
+		Bucket:    "test",
+		UseRealS3: false,
+		t:         t,
 	}
 }

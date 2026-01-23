@@ -16,6 +16,7 @@ type Config struct {
 	Encryption EncryptionConfig `yaml:"encryption"`
 	Backend    BackendConfig    `yaml:"backend"`
 	Presign    PresignConfig    `yaml:"presign"`
+	Multipart  MultipartConfig  `yaml:"multipart"`
 }
 
 // EncryptionConfig holds encryption-related settings.
@@ -41,6 +42,14 @@ type PresignConfig struct {
 	SecretFile string `yaml:"secret_file"`
 	MaxExpiry  int    `yaml:"max_expiry"` // seconds
 	Secret     []byte `yaml:"-"`          // Loaded at runtime
+}
+
+// MultipartConfig holds settings for multipart upload management.
+type MultipartConfig struct {
+	// TTL in seconds for incomplete multipart uploads (default: 86400 = 24 hours)
+	TTL int `yaml:"ttl"`
+	// CleanupInterval in seconds for checking expired uploads (default: 3600 = 1 hour)
+	CleanupInterval int `yaml:"cleanup_interval"`
 }
 
 // Load reads and validates configuration from a YAML file.
@@ -88,6 +97,12 @@ func (c *Config) setDefaults() {
 	}
 	if c.Backend.Region == "" {
 		c.Backend.Region = "us-east-1"
+	}
+	if c.Multipart.TTL == 0 {
+		c.Multipart.TTL = 86400 // 24 hours
+	}
+	if c.Multipart.CleanupInterval == 0 {
+		c.Multipart.CleanupInterval = 3600 // 1 hour
 	}
 }
 
