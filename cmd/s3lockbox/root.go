@@ -34,4 +34,7 @@ var versionCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(versionCmd)
+
+	// Global flags available to commands that need keyset access
+	rootCmd.PersistentFlags().StringP("keyset", "k", "", "Path to keyset file (alternative to config)")
 }

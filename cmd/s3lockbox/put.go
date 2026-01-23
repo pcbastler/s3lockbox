@@ -13,34 +13,38 @@ import (
 )
 
 var putCmd = &cobra.Command{
-	Use:   "put BUCKET KEY LOCAL_PATH",
+	Use:   "put <local> <remote>",
 	Short: "Upload file or folder to encrypted S3 storage",
 	Long: `Uploads and encrypts files to S3-compatible storage.
 
-For single files, specify the exact remote key.
-For folders, specify a prefix ending with / and a local directory.
+Local path comes first, then remote path in bucket/key format.
+For folders, use --recursive.
 
 Examples:
-  s3lockbox put -c config.yaml mybucket remote/path.txt ./local.txt
-  s3lockbox put -c config.yaml --recursive mybucket folder/ ./local/`,
-	Args: cobra.ExactArgs(3),
+  s3lockbox -c config.yaml put ./local.txt mybucket/remote/path.txt
+  s3lockbox -c config.yaml put -r ./local/ mybucket/folder/`,
+	Args: cobra.ExactArgs(2),
 	RunE: runPut,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		switch len(args) {
 		case 0:
-			return completeBuckets(cmd, args, toComplete)
-		case 1:
-			return completeKeys(cmd, args, toComplete)
-		default:
 			return nil, cobra.ShellCompDirectiveDefault // Local file completion
+		case 1:
+			return completeRemotePath(cmd, args, toComplete)
+		default:
+			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 	},
 }
 
 func runPut(cmd *cobra.Command, args []string) error {
-	bucket := args[0]
-	key := args[1]
-	localPath := args[2]
+	localPath := args[0]
+	remotePath := args[1]
+
+	bucket, key, err := parseRemotePath(remotePath)
+	if err != nil {
+		return err
+	}
 
 	recursive, _ := cmd.Flags().GetBool("recursive")
 	showProgress, _ := cmd.Flags().GetBool("progress")
@@ -93,6 +97,7 @@ func uploadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath, c
 	// Create reader with optional progress
 	var reader io.Reader = f
 	if showProgress {
+		StartProgress()
 		name := filepath.Base(localPath)
 		reader = NewProgressReader(f, size, name, printProgress)
 	}
@@ -107,7 +112,7 @@ func uploadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath, c
 
 	if showProgress {
 		clearProgress()
-		fmt.Fprintf(os.Stderr, "Uploaded %s -> %s (%s)\n", localPath, key, formatSize(size))
+		fmt.Fprintf(os.Stderr, "Uploaded %s -> %s/%s (%s)\n", localPath, bucket, key, formatSize(size))
 	}
 
 	return nil

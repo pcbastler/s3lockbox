@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"s3lockbox/internal/backend"
@@ -162,7 +163,15 @@ func formatSize(bytes int64) string {
 	}
 }
 
-// printProgress prints a progress bar to stderr.
+// progressStartTime tracks when progress started for speed calculation.
+var progressStartTime time.Time
+
+// StartProgress initializes progress tracking with current time.
+func StartProgress() {
+	progressStartTime = time.Now()
+}
+
+// printProgress prints a progress bar with speed to stderr.
 func printProgress(name string, current, total int64) {
 	if total <= 0 {
 		fmt.Fprintf(os.Stderr, "\r%s %s", name, formatSize(current))
@@ -182,11 +191,60 @@ func printProgress(name string, current, total int64) {
 		bar += strings.Repeat(" ", barWidth-filled-1)
 	}
 
-	fmt.Fprintf(os.Stderr, "\r%s [%s] %.0f%% %s/%s",
-		name, bar, percent, formatSize(current), formatSize(total))
+	// Calculate speed
+	elapsed := time.Since(progressStartTime).Seconds()
+	var speed string
+	if elapsed > 0.1 {
+		bytesPerSec := float64(current) / elapsed
+		speed = formatSize(int64(bytesPerSec)) + "/s"
+	} else {
+		speed = "-- B/s"
+	}
+
+	fmt.Fprintf(os.Stderr, "\r%s [%s] %.0f%% %s/%s @ %s",
+		name, bar, percent, formatSize(current), formatSize(total), speed)
 }
 
 // clearProgress clears the progress line.
 func clearProgress() {
 	fmt.Fprintf(os.Stderr, "\r%s\r", strings.Repeat(" ", 80))
+}
+
+// initKeyManager initializes a KeyManager from either -c config or -k keyset flags.
+// If -k is provided, it takes precedence. Otherwise loads keyset from config.
+func initKeyManager(cmd *cobra.Command) (*crypto.KeyManager, error) {
+	keysetPath, _ := cmd.Flags().GetString("keyset")
+	configPath, _ := cmd.Flags().GetString("config")
+
+	// If direct keyset path provided, use it
+	if keysetPath != "" {
+		return crypto.NewKeyManager(crypto.KeyManagerConfig{
+			KeysetPath: keysetPath,
+		})
+	}
+
+	// Otherwise require config
+	if configPath == "" {
+		return nil, fmt.Errorf("either -c config.yaml or -k keyset.json is required")
+	}
+
+	// Load keyset path from config
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+
+	return crypto.NewKeyManager(crypto.KeyManagerConfig{
+		KeysetPath: cfg.Encryption.KeysetFile,
+		KEKPath:    cfg.Encryption.KeysetKEKFile,
+	})
+}
+
+// parseRemotePath splits "bucket/key/path" into bucket and key components.
+func parseRemotePath(remote string) (bucket, key string, err error) {
+	parts := strings.SplitN(remote, "/", 2)
+	if len(parts) < 2 {
+		return "", "", fmt.Errorf("remote path must be in format: bucket/key")
+	}
+	return parts[0], parts[1], nil
 }

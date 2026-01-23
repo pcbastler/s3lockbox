@@ -12,38 +12,46 @@ import (
 )
 
 var getCmd = &cobra.Command{
-	Use:   "get BUCKET KEY LOCAL_PATH",
+	Use:   "get <remote> <local>",
 	Short: "Download and decrypt file or folder from S3",
 	Long: `Downloads and decrypts files from encrypted S3 storage.
 
-Use - as LOCAL_PATH to write to stdout (single file only).
+Remote path comes first (bucket/key format), then local path.
+If local path is a directory, the file is saved with the decrypted remote filename.
+Use "-" as local path to write to stdout (single file only).
 Use --recursive for downloading entire prefixes.
 
 Examples:
-  s3lockbox get -c config.yaml mybucket path/to/file.txt ./output.txt
-  s3lockbox get -c config.yaml mybucket path/to/file.txt -
-  s3lockbox get -c config.yaml --recursive mybucket folder/ ./local/`,
-	Args: cobra.ExactArgs(3),
+  s3lockbox -c config.yaml get mybucket/path/to/file.txt ./output.txt
+  s3lockbox -c config.yaml get mybucket/path/to/file.txt ./downloads/
+  s3lockbox -c config.yaml get mybucket/path/to/file.txt -
+  s3lockbox -c config.yaml get -r mybucket/folder/ ./local/`,
+	Args: cobra.ExactArgs(2),
 	RunE: runGet,
 	ValidArgsFunction: func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		switch len(args) {
 		case 0:
-			return completeBuckets(cmd, args, toComplete)
+			return completeRemotePath(cmd, args, toComplete)
 		case 1:
-			return completeKeys(cmd, args, toComplete)
-		default:
 			return nil, cobra.ShellCompDirectiveDefault // Local file completion
+		default:
+			return nil, cobra.ShellCompDirectiveNoFileComp
 		}
 	},
 }
 
 func runGet(cmd *cobra.Command, args []string) error {
-	bucket := args[0]
-	key := args[1]
-	localPath := args[2]
+	remotePath := args[0]
+	localPath := args[1]
+
+	bucket, key, err := parseRemotePath(remotePath)
+	if err != nil {
+		return err
+	}
 
 	recursive, _ := cmd.Flags().GetBool("recursive")
 	showProgress, _ := cmd.Flags().GetBool("progress")
+	unencrypted, _ := cmd.Flags().GetBool("unencrypted")
 
 	// Initialize S3 context
 	s3ctx, err := InitS3Context(cmd)
@@ -57,7 +65,77 @@ func runGet(cmd *cobra.Command, args []string) error {
 		return downloadRecursive(ctx, s3ctx, bucket, key, localPath, showProgress)
 	}
 
+	if unencrypted {
+		return downloadFileRaw(ctx, s3ctx, bucket, key, localPath, showProgress)
+	}
+
 	return downloadFile(ctx, s3ctx, bucket, key, localPath, showProgress)
+}
+
+// downloadFileRaw downloads a file without decrypting the content.
+// If localPath is a directory, the file is saved with .enc extension.
+func downloadFileRaw(ctx context.Context, s3ctx *S3Context, bucket, key, localPath string, showProgress bool) error {
+	// Get raw object (no decryption)
+	reader, meta, err := s3ctx.Ops.GetObjectRaw(ctx, bucket, key)
+	if err != nil {
+		return fmt.Errorf("get object: %w", err)
+	}
+	defer reader.Close()
+
+	// Determine final output path
+	var finalPath string
+	if localPath == "-" {
+		finalPath = "-"
+	} else {
+		info, err := os.Stat(localPath)
+		if err == nil && info.IsDir() {
+			// Directory: use decrypted filename with .enc extension
+			finalPath = filepath.Join(localPath, filepath.Base(key)+".enc")
+		} else {
+			finalPath = localPath
+		}
+	}
+
+	// Determine output
+	var output io.Writer
+	if finalPath == "-" {
+		output = os.Stdout
+		showProgress = false
+	} else {
+		dir := filepath.Dir(finalPath)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return fmt.Errorf("create directory: %w", err)
+			}
+		}
+
+		f, err := os.Create(finalPath)
+		if err != nil {
+			return fmt.Errorf("create file: %w", err)
+		}
+		defer f.Close()
+		output = f
+	}
+
+	// Copy with optional progress
+	if showProgress {
+		StartProgress()
+		name := filepath.Base(key) + ".enc"
+		pw := NewProgressWriter(output, meta.Size, name, printProgress)
+		_, err = io.Copy(pw, reader)
+		clearProgress()
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "Downloaded (raw) %s/%s -> %s (%s)\n", bucket, key, finalPath, formatSize(meta.Size))
+		}
+	} else {
+		_, err = io.Copy(output, reader)
+	}
+
+	if err != nil {
+		return fmt.Errorf("download: %w", err)
+	}
+
+	return nil
 }
 
 func downloadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath string, showProgress bool) error {
@@ -68,21 +146,37 @@ func downloadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath 
 	}
 	defer reader.Close()
 
+	// Determine final output path
+	var finalPath string
+	if localPath == "-" {
+		finalPath = "-"
+	} else {
+		// Check if localPath is a directory
+		info, err := os.Stat(localPath)
+		if err == nil && info.IsDir() {
+			// Local is a directory: use decrypted filename from key
+			finalPath = filepath.Join(localPath, filepath.Base(key))
+		} else {
+			// Local is a file path (or doesn't exist yet)
+			finalPath = localPath
+		}
+	}
+
 	// Determine output
 	var output io.Writer
-	if localPath == "-" {
+	if finalPath == "-" {
 		output = os.Stdout
 		showProgress = false // No progress for stdout
 	} else {
 		// Create parent directories if needed
-		dir := filepath.Dir(localPath)
+		dir := filepath.Dir(finalPath)
 		if dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0755); err != nil {
 				return fmt.Errorf("create directory: %w", err)
 			}
 		}
 
-		f, err := os.Create(localPath)
+		f, err := os.Create(finalPath)
 		if err != nil {
 			return fmt.Errorf("create file: %w", err)
 		}
@@ -92,12 +186,13 @@ func downloadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath 
 
 	// Copy with optional progress
 	if showProgress {
+		StartProgress()
 		name := filepath.Base(key)
 		pw := NewProgressWriter(output, meta.Size, name, printProgress)
 		_, err = io.Copy(pw, reader)
 		clearProgress()
 		if err == nil {
-			fmt.Fprintf(os.Stderr, "Downloaded %s (%s)\n", key, formatSize(meta.Size))
+			fmt.Fprintf(os.Stderr, "Downloaded %s/%s -> %s (%s)\n", bucket, key, finalPath, formatSize(meta.Size))
 		}
 	} else {
 		_, err = io.Copy(output, reader)
@@ -179,4 +274,5 @@ func init() {
 	addS3Flags(getCmd)
 
 	getCmd.Flags().BoolP("recursive", "r", false, "Download all objects with prefix")
+	getCmd.Flags().BoolP("unencrypted", "u", false, "Download without decryption (raw encrypted data)")
 }

@@ -164,6 +164,22 @@ func (o *Operations) GetObject(ctx context.Context, bucket, key string) (io.Read
 	return wrappedReader, meta, nil
 }
 
+// GetObjectRaw retrieves an object without decrypting the content.
+// The path is still encrypted to find the object, but content is returned as-is.
+// This is useful for downloading raw encrypted data for backup or transfer.
+func (o *Operations) GetObjectRaw(ctx context.Context, bucket, key string) (io.ReadCloser, *types.ObjectMeta, error) {
+	// Encrypt path to find the object
+	encKey, err := o.pathCrypto.Encrypt(key)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	log.Printf("[GET-RAW] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
+
+	// Get raw data from backend (no content decryption)
+	return o.backend.GetObject(ctx, bucket, encKey)
+}
+
 // closingReader wraps a Reader and closes an underlying Closer when done.
 type closingReader struct {
 	io.Reader
