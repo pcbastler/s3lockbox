@@ -12,13 +12,14 @@ import (
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/config"
 	"s3lockbox/internal/crypto"
-	"s3lockbox/internal/proxy"
+	"s3lockbox/internal/encryption"
+	"s3lockbox/internal/storage"
 )
 
 // S3Context holds initialized S3 components for CLI commands.
 type S3Context struct {
 	Backend backend.S3Backend
-	Ops     *proxy.Operations
+	Store   *storage.Store
 	Config  *config.Config
 }
 
@@ -64,12 +65,13 @@ func InitS3Context(cmd *cobra.Command) (*S3Context, error) {
 		return nil, fmt.Errorf("create metadata encryptor: %w", err)
 	}
 
-	// Create operations layer
-	ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)
+	// Create encryption orchestrator and store
+	encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
+	store := storage.NewStore(s3Backend, encryptor)
 
 	return &S3Context{
 		Backend: s3Backend,
-		Ops:     ops,
+		Store:   store,
 		Config:  cfg,
 	}, nil
 }

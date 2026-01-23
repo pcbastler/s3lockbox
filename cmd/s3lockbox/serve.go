@@ -13,7 +13,10 @@ import (
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/config"
 	"s3lockbox/internal/crypto"
+	"s3lockbox/internal/encryption"
+	"s3lockbox/internal/multipart"
 	"s3lockbox/internal/proxy"
+	"s3lockbox/internal/storage"
 )
 
 var serveCmd = &cobra.Command{
@@ -76,13 +79,16 @@ The server requires a configuration file specifying:
 
 		log.Printf("Primary key ID: %d, Segment size: %d bytes", km.PrimaryKeyID(), km.SegmentSize())
 
-		// Create operations layer with TTL cleanup for multipart uploads
-		ops := proxy.NewOperationsWithTTL(
-			s3Backend, pathCrypto, contentCrypto, metaCrypto,
-			proxy.DefaultMinPartSize,
-			time.Duration(cfg.Multipart.TTL)*time.Second,
-			time.Duration(cfg.Multipart.CleanupInterval)*time.Second,
-		)
+		// Create encryption orchestrator
+		encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
+
+		// Create storage and multipart components
+		store := storage.NewStore(s3Backend, encryptor)
+		mpManager := multipart.NewManager(s3Backend, encryptor, multipart.Config{
+			MinPartSize:     multipart.DefaultMinPartSize,
+			UploadTTL:       time.Duration(cfg.Multipart.TTL) * time.Second,
+			CleanupInterval: time.Duration(cfg.Multipart.CleanupInterval) * time.Second,
+		})
 		log.Printf("Multipart upload TTL: %ds, cleanup interval: %ds", cfg.Multipart.TTL, cfg.Multipart.CleanupInterval)
 
 		// Create presign service (optional)
@@ -95,7 +101,7 @@ The server requires a configuration file specifying:
 		}
 
 		// Create HTTP handler
-		handler := proxy.NewHandler(ops, presign)
+		handler := proxy.NewHandler(store, mpManager, presign)
 
 		// Create server
 		server := &http.Server{
@@ -122,7 +128,7 @@ The server requires a configuration file specifying:
 		log.Println("Shutting down server...")
 
 		// Stop the multipart upload cleanup goroutine
-		ops.Stop()
+		mpManager.Stop()
 
 		// Graceful shutdown with timeout
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

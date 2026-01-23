@@ -44,7 +44,7 @@ func runInfo(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
 	// Get object metadata
-	meta, err := s3ctx.Ops.HeadObject(ctx, bucket, key)
+	meta, err := s3ctx.Store.Head(ctx, bucket, key)
 	if err != nil {
 		return fmt.Errorf("get object info: %w", err)
 	}

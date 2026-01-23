@@ -63,7 +63,7 @@ func runList(cmd *cobra.Command, args []string) error {
 	// List objects with pagination
 	token := ""
 	for {
-		result, err := s3ctx.Ops.ListObjects(ctx, bucket, prefix, delimiter, 1000, token)
+		result, err := s3ctx.Store.List(ctx, bucket, prefix, delimiter, 1000, token)
 		if err != nil {
 			return fmt.Errorf("list objects: %w", err)
 		}

@@ -103,7 +103,7 @@ func uploadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath, c
 	}
 
 	// Upload
-	if err := s3ctx.Ops.PutObject(ctx, bucket, key, reader, size, contentType); err != nil {
+	if err := s3ctx.Store.Put(ctx, bucket, key, reader, size, contentType); err != nil {
 		if showProgress {
 			clearProgress()
 		}

@@ -76,7 +76,7 @@ func runGet(cmd *cobra.Command, args []string) error {
 // If localPath is a directory, the file is saved with .enc extension.
 func downloadFileRaw(ctx context.Context, s3ctx *S3Context, bucket, key, localPath string, showProgress bool) error {
 	// Get raw object (no decryption)
-	reader, meta, err := s3ctx.Ops.GetObjectRaw(ctx, bucket, key)
+	reader, meta, err := s3ctx.Store.GetRaw(ctx, bucket, key)
 	if err != nil {
 		return fmt.Errorf("get object: %w", err)
 	}
@@ -140,7 +140,7 @@ func downloadFileRaw(ctx context.Context, s3ctx *S3Context, bucket, key, localPa
 
 func downloadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath string, showProgress bool) error {
 	// Get object
-	reader, meta, err := s3ctx.Ops.GetObject(ctx, bucket, key)
+	reader, meta, err := s3ctx.Store.Get(ctx, bucket, key)
 	if err != nil {
 		return fmt.Errorf("get object: %w", err)
 	}
@@ -219,7 +219,7 @@ func downloadRecursive(ctx context.Context, s3ctx *S3Context, bucket, prefix, lo
 
 	token := ""
 	for {
-		result, err := s3ctx.Ops.ListObjects(ctx, bucket, prefix, "", 1000, token)
+		result, err := s3ctx.Store.List(ctx, bucket, prefix, "", 1000, token)
 		if err != nil {
 			return fmt.Errorf("list objects: %w", err)
 		}

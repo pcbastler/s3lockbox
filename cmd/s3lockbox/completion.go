@@ -43,7 +43,7 @@ func completeKeys(cmd *cobra.Command, args []string, toComplete string) ([]strin
 	}
 
 	// List objects with prefix, using delimiter for directory-style completion
-	result, err := s3ctx.Ops.ListObjects(context.Background(), bucket, toComplete, "/", 100, "")
+	result, err := s3ctx.Store.List(context.Background(), bucket, toComplete, "/", 100, "")
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -77,7 +77,7 @@ func completeRemotePath(cmd *cobra.Command, args []string, toComplete string) ([
 		bucket := toComplete[:idx]
 		keyPrefix := toComplete[idx+1:]
 
-		result, err := s3ctx.Ops.ListObjects(context.Background(), bucket, keyPrefix, "/", 100, "")
+		result, err := s3ctx.Store.List(context.Background(), bucket, keyPrefix, "/", 100, "")
 		if err != nil {
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}

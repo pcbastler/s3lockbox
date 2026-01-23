@@ -1,0 +1,48 @@
+package multipart
+
+import (
+	"time"
+)
+
+// UploadState tracks the state of a single multipart upload.
+type UploadState struct {
+	UploadID       string
+	EncKey         string // Encrypted S3 key
+	Bucket         string
+	Metadata       map[string]string
+	CreatedAt      time.Time
+	LastAccessedAt time.Time
+
+	// Chunk buffering state
+	Buffer *ChunkBuffer
+
+	// S3 part tracking
+	NextS3PartNum int            // Next part number to use when uploading to S3
+	RealParts     map[int]string // S3 part number -> ETag (only for actually uploaded parts)
+	HeaderWritten bool           // Whether the 4-byte header has been written to S3
+}
+
+// NewUploadState creates a new upload state.
+func NewUploadState(uploadID, encKey, bucket string, metadata map[string]string, chunkSize, minPartSize int) *UploadState {
+	now := time.Now()
+	return &UploadState{
+		UploadID:       uploadID,
+		EncKey:         encKey,
+		Bucket:         bucket,
+		Metadata:       metadata,
+		CreatedAt:      now,
+		LastAccessedAt: now,
+		Buffer:         NewChunkBuffer(chunkSize, minPartSize),
+		RealParts:      make(map[int]string),
+	}
+}
+
+// Touch updates the last access time.
+func (s *UploadState) Touch() {
+	s.LastAccessedAt = time.Now()
+}
+
+// IsExpired checks if the upload has exceeded the TTL.
+func (s *UploadState) IsExpired(ttl time.Duration) bool {
+	return time.Since(s.LastAccessedAt) > ttl
+}
