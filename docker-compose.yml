@@ -12,13 +12,9 @@ services:
       # Server settings
       - S3LOCKBOX_LISTEN=${S3LOCKBOX_LISTEN}
       - S3LOCKBOX_PUBLIC_URL=${S3LOCKBOX_PUBLIC_URL}
-      # Encryption settings (Tink mode - recommended)
-      - S3LOCKBOX_KEYSET_FILE=${S3LOCKBOX_KEYSET_FILE:-}
+      # Encryption settings
+      - S3LOCKBOX_KEYSET_FILE=${S3LOCKBOX_KEYSET_FILE}
       - S3LOCKBOX_KEYSET_KEK_FILE=${S3LOCKBOX_KEYSET_KEK_FILE:-}
-      # Encryption settings (Legacy mode - for existing deployments)
-      - S3LOCKBOX_KEY_FILE=${S3LOCKBOX_KEY_FILE:-}
-      - S3LOCKBOX_USE_HKDF=${S3LOCKBOX_USE_HKDF:-}
-      - S3LOCKBOX_SALT_FILE=${S3LOCKBOX_SALT_FILE:-}
       # Presign settings
       - S3LOCKBOX_PRESIGN_SECRET_FILE=${S3LOCKBOX_PRESIGN_SECRET_FILE}
       - S3LOCKBOX_PRESIGN_MAX_EXPIRY=${S3LOCKBOX_PRESIGN_MAX_EXPIRY}

@@ -42,7 +42,6 @@ func main() {
 	log.Printf("Starting S3 Lockbox (commit=%s)", commit)
 	log.Printf("Listen: %s", cfg.Listen)
 	log.Printf("Backend: %s", cfg.Backend.Endpoint)
-	log.Printf("Chunk size: %d bytes", cfg.Encryption.ChunkSize)
 
 	ctx := context.Background()
 
@@ -52,56 +51,33 @@ func main() {
 		log.Fatalf("Failed to create S3 backend: %v", err)
 	}
 
-	// Create crypto components
-	var pathCrypto crypto.PathEncryptor
-	var contentCrypto crypto.ContentEncryptor
-	var metaCrypto crypto.MetadataEncryptor
+	// Create crypto components using Tink keyset
+	log.Printf("Using Tink keyset: %s", cfg.Encryption.KeysetFile)
 
-	if cfg.Encryption.UseHKDF {
-		// Derive separate keys using HKDF
-		keys, err := crypto.DeriveKeys(cfg.Encryption.Key, cfg.Encryption.Salt)
-		if err != nil {
-			log.Fatalf("Failed to derive encryption keys: %v", err)
-		}
-		log.Println("Using HKDF key derivation")
-
-		pathCrypto, err = crypto.NewPathEncryptor(keys.PathKey)
-		if err != nil {
-			log.Fatalf("Failed to create path encryptor: %v", err)
-		}
-
-		contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(keys.ContentKey, cfg.Encryption.ChunkSize)
-		if err != nil {
-			log.Fatalf("Failed to create content encryptor: %v", err)
-		}
-
-		metaCrypto, err = crypto.NewMetadataEncryptor(keys.MetadataKey)
-		if err != nil {
-			log.Fatalf("Failed to create metadata encryptor: %v", err)
-		}
-
-		// Clear derived keys from memory (defense in depth)
-		keys.Clear()
-	} else {
-		// Legacy mode: use master key directly (backwards compatible)
-		log.Println("Using legacy single-key mode (consider enabling use_hkdf for better security)")
-
-		var err error
-		pathCrypto, err = crypto.NewPathEncryptor(cfg.Encryption.Key)
-		if err != nil {
-			log.Fatalf("Failed to create path encryptor: %v", err)
-		}
-
-		contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(cfg.Encryption.Key, cfg.Encryption.ChunkSize)
-		if err != nil {
-			log.Fatalf("Failed to create content encryptor: %v", err)
-		}
-
-		metaCrypto, err = crypto.NewMetadataEncryptor(cfg.Encryption.Key)
-		if err != nil {
-			log.Fatalf("Failed to create metadata encryptor: %v", err)
-		}
+	km, err := crypto.NewKeyManager(crypto.KeyManagerConfig{
+		KeysetPath: cfg.Encryption.KeysetFile,
+		KEKPath:    cfg.Encryption.KeysetKEKFile,
+	})
+	if err != nil {
+		log.Fatalf("Failed to create key manager: %v", err)
 	}
+
+	pathCrypto, err := crypto.NewPathEncryptor(km.PathKey())
+	if err != nil {
+		log.Fatalf("Failed to create path encryptor: %v", err)
+	}
+
+	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
+	if err != nil {
+		log.Fatalf("Failed to create content encryptor: %v", err)
+	}
+
+	metaCrypto, err := crypto.NewMetadataEncryptor(km.MetadataKey())
+	if err != nil {
+		log.Fatalf("Failed to create metadata encryptor: %v", err)
+	}
+
+	log.Printf("Primary key ID: %d, Segment size: %d bytes", km.PrimaryKeyID(), km.SegmentSize())
 
 	// Create operations layer
 	ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)

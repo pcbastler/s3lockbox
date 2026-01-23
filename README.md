@@ -63,18 +63,9 @@ Or use environment variables with Docker (see `.env.example`).
 
 ### 3. Run
 
-**Using the CLI (recommended):**
-
 ```bash
 make build-cli
 ./bin/s3lockbox serve -config config.yaml
-```
-
-**Using the legacy binary:**
-
-```bash
-make build
-./bin/s3proxy -config config.yaml
 ```
 
 **Docker:**
@@ -95,28 +86,16 @@ Key settings:
 |---------|-------------|
 | `listen` | Address and port to bind (e.g., `127.0.0.1:9000`) |
 | `public_url` | Public URL for presigned URLs |
-| `encryption.keyset_file` | Path to Tink keyset JSON file (recommended) |
-| `encryption.key_file` | Path to 32-byte master key (legacy mode) |
+| `encryption.keyset_file` | Path to Tink keyset JSON file (required) |
 | `backend.endpoint` | S3-compatible endpoint URL |
 | `backend.region` | S3 region |
 | `presign.secret_file` | Path to presign HMAC secret (optional) |
 
-### Encryption Modes
-
-**Tink Mode (recommended for new deployments):**
+Example configuration:
 
 ```yaml
 encryption:
   keyset_file: "/etc/s3lockbox/keyset.json"
-```
-
-**Legacy Mode (for existing deployments):**
-
-```yaml
-encryption:
-  key_file: "/etc/s3lockbox/master.key"
-  use_hkdf: true
-  salt_file: "/etc/s3lockbox/hkdf.salt"
 ```
 
 ## API

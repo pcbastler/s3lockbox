@@ -86,7 +86,7 @@ lint:
 run: build
 	./$(BUILD_DIR)/$(BINARY) -config config.yaml
 
-# Generate Tink keyset (recommended for new deployments)
+# Generate Tink keyset and presign key
 generate-keyset: build-cli
 	@mkdir -p keys
 	@./$(BUILD_DIR)/$(CLI_BINARY) keyset generate --output keys/keyset.json
@@ -94,14 +94,6 @@ generate-keyset: build-cli
 	@head -c 32 /dev/urandom > keys/presign.key
 	@chmod 600 keys/presign.key
 	@echo "Keyset and presign key generated in keys/ directory"
-
-# Generate legacy encryption keys (for backwards compatibility)
-generate-keys:
-	@mkdir -p keys
-	@head -c 32 /dev/urandom > keys/master.key
-	@head -c 32 /dev/urandom > keys/presign.key
-	@chmod 600 keys/*.key
-	@echo "Keys generated in keys/ directory"
 
 # Development: run with auto-reload (requires air)
 dev:
@@ -233,7 +225,7 @@ test-s3-all:
 # Help
 help:
 	@echo "Available targets:"
-	@echo "  build          - Build the legacy proxy binary"
+	@echo "  build          - Build the s3proxy binary"
 	@echo "  build-cli      - Build the CLI tool (recommended)"
 	@echo "  build-both     - Build both binaries"
 	@echo "  build-all      - Build CLI for all platforms"
@@ -248,7 +240,6 @@ help:
 	@echo "  vet            - Run go vet"
 	@echo "  lint           - Run linter"
 	@echo "  run            - Build and run with config.yaml"
-	@echo "  generate-keyset- Generate Tink keyset (recommended)"
-	@echo "  generate-keys  - Generate legacy encryption keys"
+	@echo "  generate-keyset- Generate Tink keyset and presign key"
 	@echo "  dev            - Run with auto-reload (requires air)"
 	@echo "  container      - Build Docker container"

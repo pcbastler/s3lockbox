@@ -47,88 +47,34 @@ The server requires a configuration file specifying:
 			return err
 		}
 
-		// Create crypto components
-		var pathCrypto crypto.PathEncryptor
-		var contentCrypto crypto.ContentEncryptor
-		var metaCrypto crypto.MetadataEncryptor
+		// Create crypto components using Tink keyset
+		log.Printf("Using Tink keyset: %s", cfg.Encryption.KeysetFile)
 
-		// Check if using Tink keyset or legacy key
-		if cfg.Encryption.KeysetFile != "" {
-			// Tink v2 mode
-			log.Printf("Using Tink keyset: %s", cfg.Encryption.KeysetFile)
-
-			km, err := crypto.NewKeyManager(crypto.KeyManagerConfig{
-				KeysetPath:  cfg.Encryption.KeysetFile,
-				KEKPath:     cfg.Encryption.KeysetKEKFile,
-				SegmentSize: cfg.Encryption.ChunkSize,
-			})
-			if err != nil {
-				return err
-			}
-
-			// Use derived keys with existing encryptors
-			// (The existing encryptors maintain format compatibility)
-			pathCrypto, err = crypto.NewPathEncryptor(km.PathKey())
-			if err != nil {
-				return err
-			}
-
-			contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(km.ContentKey(), cfg.Encryption.ChunkSize)
-			if err != nil {
-				return err
-			}
-
-			metaCrypto, err = crypto.NewMetadataEncryptor(km.MetadataKey())
-			if err != nil {
-				return err
-			}
-
-			log.Printf("Key ID: %d, Segment size: %d", km.PrimaryKeyID(), km.SegmentSize())
-		} else if cfg.Encryption.UseHKDF {
-			// Legacy HKDF mode
-			keys, err := crypto.DeriveKeys(cfg.Encryption.Key, cfg.Encryption.Salt)
-			if err != nil {
-				return err
-			}
-			log.Println("Using HKDF key derivation")
-
-			pathCrypto, err = crypto.NewPathEncryptor(keys.PathKey)
-			if err != nil {
-				return err
-			}
-
-			contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(keys.ContentKey, cfg.Encryption.ChunkSize)
-			if err != nil {
-				return err
-			}
-
-			metaCrypto, err = crypto.NewMetadataEncryptor(keys.MetadataKey)
-			if err != nil {
-				return err
-			}
-
-			keys.Clear()
-		} else {
-			// Legacy single-key mode
-			log.Println("Using legacy single-key mode (consider using keyset_file for better security)")
-
-			pathCrypto, err = crypto.NewPathEncryptor(cfg.Encryption.Key)
-			if err != nil {
-				return err
-			}
-
-			contentCrypto, err = crypto.NewContentEncryptorWithChunkSize(cfg.Encryption.Key, cfg.Encryption.ChunkSize)
-			if err != nil {
-				return err
-			}
-
-			metaCrypto, err = crypto.NewMetadataEncryptor(cfg.Encryption.Key)
-			if err != nil {
-				return err
-			}
+		km, err := crypto.NewKeyManager(crypto.KeyManagerConfig{
+			KeysetPath: cfg.Encryption.KeysetFile,
+			KEKPath:    cfg.Encryption.KeysetKEKFile,
+		})
+		if err != nil {
+			return err
 		}
 
-		log.Printf("Chunk size: %d bytes", cfg.Encryption.ChunkSize)
+		// Use derived keys with existing encryptors
+		pathCrypto, err := crypto.NewPathEncryptor(km.PathKey())
+		if err != nil {
+			return err
+		}
+
+		contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
+		if err != nil {
+			return err
+		}
+
+		metaCrypto, err := crypto.NewMetadataEncryptor(km.MetadataKey())
+		if err != nil {
+			return err
+		}
+
+		log.Printf("Primary key ID: %d, Segment size: %d bytes", km.PrimaryKeyID(), km.SegmentSize())
 
 		// Create operations layer
 		ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)
