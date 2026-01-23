@@ -19,49 +19,23 @@ public_url: "https://s3proxy.example.local"
 # =============================================================================
 
 encryption:
-  # Path to 32-byte (256-bit) master key file
-  # Generate with: head -c 32 /dev/urandom > master.key && chmod 600 master.key
+  # Path to Tink keyset JSON file (required)
+  # Generate with: s3lockbox keyset generate --output keyset.json && chmod 600 keyset.json
+  #
+  # Features:
+  # - Industry-standard Google Tink cryptography library
+  # - Built-in key rotation support (multiple keys in one keyset)
+  # - AES-256-GCM-HKDF streaming encryption with 4KB segments
+  # - Automatic key derivation for content, path, and metadata
   #
   # IMPORTANT:
-  # - Back up this key securely! Lost key = lost data (unrecoverable)
+  # - Back up this keyset securely! Lost keyset = lost data (unrecoverable)
   # - Never commit this file to version control
-  # - Use different keys for different environments
-  key_file: "/etc/s3lockbox/master.key"
+  keyset_file: "/etc/s3lockbox/keyset.json"
 
-  # Enable HKDF key derivation (recommended for new deployments)
-  # When enabled, three separate keys are derived from the master key:
-  # - Content encryption key (AES-256-GCM)
-  # - Path encryption key (AES-256-CTR)
-  # - Metadata encryption key (AES-256-GCM)
-  #
-  # IMPORTANT:
-  # - Default: false (for backwards compatibility with existing data)
-  # - New deployments should enable this for better security
-  # - Changing this setting makes existing encrypted data unreadable!
-  #   Migration requires: download all data -> change setting -> re-upload
-  # use_hkdf: true
-
-  # Path to HKDF salt file (optional, recommended when use_hkdf is enabled)
-  # Generate with: head -c 32 /dev/urandom > hkdf.salt && chmod 600 hkdf.salt
-  #
-  # The salt adds additional entropy to key derivation.
-  # If not provided, HKDF uses a zero-filled salt (still secure, but salt is recommended).
-  # salt_file: "/etc/s3lockbox/hkdf.salt"
-
-  # Plaintext chunk size in bytes for encryption (default: 65536 = 64KB)
-  # Each chunk is encrypted independently with its own nonce.
-  #
-  # Trade-offs:
-  # - Smaller chunks: Better for random access/range requests, more overhead
-  # - Larger chunks: Less overhead, but range requests fetch more data
-  #
-  # The chunk size is stored in the encrypted file header, so existing files
-  # remain readable even if you change this setting.
-  #
-  # Valid range: 1024 (1KB) to 16777216 (16MB)
-  # Recommended values: 65536 (64KB), 262144 (256KB), 524288 (512KB), 1048576 (1MB)
-  #
-  # chunk_size: 65536
+  # Optional: Path to Key Encryption Key (KEK) file for encrypted keysets
+  # If your keyset is encrypted with a KEK, specify the KEK file here
+  # keyset_kek_file: "/etc/s3lockbox/keyset-kek.json"
 
 # =============================================================================
 # S3 Backend Settings
