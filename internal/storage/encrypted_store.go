@@ -8,6 +8,7 @@ import (
 	"log/slog"
 
 	"s3lockbox/internal/backend"
+	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/encryption"
 	"s3lockbox/internal/types"
 )
@@ -81,39 +82,50 @@ func (s *Store) Get(ctx context.Context, bucket, key string) (io.ReadCloser, *ty
 	slog.Info("GET", "bucket", bucket, "path", key, "size", plaintextSize, "encrypted_path", encKey)
 
 	// Create decrypting reader
-	decReader := s.encryptor.DecryptReader(body)
+	decReader, err := s.encryptor.DecryptReader(body)
+	if err != nil {
+		body.Close()
+		return nil, nil, fmt.Errorf("create decrypting reader: %w", err)
+	}
 
 	// Wrap to ensure body gets closed
 	return &closingReader{Reader: decReader, closer: body}, meta, nil
 }
 
-// GetRange retrieves and decrypts a byte range using streaming.
+// GetRange retrieves and decrypts a byte range using Tink random access.
 func (s *Store) GetRange(ctx context.Context, bucket, key string, start, end int64) (io.ReadCloser, int64, error) {
 	encKey, err := s.encryptor.EncryptPath(key)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	slog.Info("GET-RANGE", "bucket", bucket, "path", key, "start", start, "end", end, "length", end-start+1, "encrypted_path", encKey)
-
-	// Calculate which chunks we need
-	cr := s.encryptor.CalculateChunks(start, end)
-	encStart, encEnd := s.encryptor.EncryptedByteRange(cr)
-
-	// Get encrypted chunk range
-	body, err := s.backend.GetObjectRange(ctx, bucket, encKey, encStart, encEnd-1)
+	// Get total encrypted size for plaintext size calculation
+	meta, err := s.backend.HeadObject(ctx, bucket, encKey)
 	if err != nil {
 		return nil, 0, err
 	}
+	totalEncSize := meta.Size
 
-	// Calculate offset and length
-	startOffset := cr.StartOffset
+	slog.Info("GET-RANGE", "bucket", bucket, "path", key, "start", start, "end", end, "length", end-start+1, "encrypted_path", encKey, "enc_size", totalEncSize)
+
+	// Create S3ReaderAt for random access decryption
+	readerAt := crypto.NewS3ReaderAt(func(rangeStart, rangeEnd int64) ([]byte, error) {
+		body, err := s.backend.GetObjectRange(ctx, bucket, encKey, rangeStart, rangeEnd)
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		return io.ReadAll(body)
+	})
+
+	// Use Tink range decryption
+	decReader, err := s.encryptor.DecryptRangeFromReaderAt(readerAt, start, end, totalEncSize)
+	if err != nil {
+		return nil, 0, fmt.Errorf("create range decrypting reader: %w", err)
+	}
+
 	length := end - start + 1
-
-	// Create decrypting reader
-	decReader := s.encryptor.DecryptRangeReader(body, startOffset, length)
-
-	return &closingReader{Reader: decReader, closer: body}, length, nil
+	return io.NopCloser(decReader), length, nil
 }
 
 // GetRaw retrieves an object without decrypting the content.
@@ -172,7 +184,11 @@ func (s *Store) GetVersion(ctx context.Context, bucket, key, versionId string) (
 	slog.Info("GET-VERSION", "bucket", bucket, "path", key, "versionId", versionId, "encrypted_path", encKey)
 
 	// Create decrypting reader
-	decReader := s.encryptor.DecryptReader(body)
+	decReader, err := s.encryptor.DecryptReader(body)
+	if err != nil {
+		body.Close()
+		return nil, nil, fmt.Errorf("create decrypting reader: %w", err)
+	}
 
 	return &closingReader{Reader: decReader, closer: body}, meta, nil
 }

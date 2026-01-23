@@ -7,25 +7,26 @@ import (
 )
 
 // Orchestrator coordinates path, content, and metadata encryption.
-// It provides a unified API for all encryption operations.
+// It provides a unified API for all encryption operations using Tink Streaming AEAD.
 type Orchestrator struct {
-	pathCrypto    crypto.PathEncryptor
-	contentCrypto crypto.ContentEncryptor
-	metaCrypto    crypto.MetadataEncryptor
-	rangeCalc     *crypto.RangeCalculator
+	pathCrypto crypto.PathEncryptor
+	tinkCrypto *crypto.TinkContentEncryptor
+	metaCrypto crypto.MetadataEncryptor
+	aad        []byte // Associated authenticated data for content encryption
 }
 
-// NewOrchestrator creates an Orchestrator from individual encryptors.
+// NewOrchestrator creates an Orchestrator with Tink-based content encryption.
 func NewOrchestrator(
 	pathCrypto crypto.PathEncryptor,
-	contentCrypto crypto.ContentEncryptor,
+	tinkCrypto *crypto.TinkContentEncryptor,
 	metaCrypto crypto.MetadataEncryptor,
+	aad []byte,
 ) *Orchestrator {
 	return &Orchestrator{
-		pathCrypto:    pathCrypto,
-		contentCrypto: contentCrypto,
-		metaCrypto:    metaCrypto,
-		rangeCalc:     crypto.NewRangeCalculator(contentCrypto.ChunkSize()),
+		pathCrypto: pathCrypto,
+		tinkCrypto: tinkCrypto,
+		metaCrypto: metaCrypto,
+		aad:        aad,
 	}
 }
 
@@ -46,27 +47,41 @@ func (o *Orchestrator) EncryptPrefix(prefix string) (string, error) {
 	return o.pathCrypto.EncryptPrefix(prefix)
 }
 
-// Content encryption
+// Content encryption (Tink Streaming AEAD)
 
-// EncryptReader returns a reader that encrypts on-the-fly with header.
+// EncryptReader returns a reader that encrypts on-the-fly with Tink header.
 func (o *Orchestrator) EncryptReader(r io.Reader) io.Reader {
-	return o.contentCrypto.EncryptReader(r)
+	return o.tinkCrypto.EncryptReader(r, o.aad)
 }
 
-// EncryptReaderNoHeader returns a reader that encrypts without header.
-// Used for multipart upload parts 2+.
-func (o *Orchestrator) EncryptReaderNoHeader(r io.Reader) io.Reader {
-	return o.contentCrypto.EncryptReaderNoHeader(r)
+// NewEncryptingWriter returns a Tink encrypting writer.
+func (o *Orchestrator) NewEncryptingWriter(w io.Writer) (io.WriteCloser, error) {
+	return o.tinkCrypto.NewEncryptingWriter(w, o.aad)
 }
 
 // DecryptReader returns a reader that decrypts on-the-fly.
-func (o *Orchestrator) DecryptReader(r io.Reader) io.Reader {
-	return o.contentCrypto.DecryptReader(r)
+func (o *Orchestrator) DecryptReader(r io.Reader) (io.Reader, error) {
+	return o.tinkCrypto.DecryptReader(r, o.aad)
 }
 
-// DecryptRangeReader returns a reader for decrypting a range of encrypted chunks.
-func (o *Orchestrator) DecryptRangeReader(source io.Reader, startOffset int, length int64) io.Reader {
-	return o.contentCrypto.DecryptRangeReader(source, startOffset, length)
+// DecryptRangeFromReaderAt decrypts a specific byte range using random access.
+// This is more efficient than streaming for range requests.
+func (o *Orchestrator) DecryptRangeFromReaderAt(
+	source io.ReaderAt,
+	plaintextStart, plaintextEnd int64,
+	totalEncryptedSize int64,
+) (io.Reader, error) {
+	return o.tinkCrypto.DecryptRangeFromReaderAt(source, o.aad, plaintextStart, plaintextEnd, totalEncryptedSize)
+}
+
+// Encrypt encrypts plaintext and returns the ciphertext including Tink header.
+func (o *Orchestrator) Encrypt(plaintext []byte) ([]byte, error) {
+	return o.tinkCrypto.Encrypt(plaintext, o.aad)
+}
+
+// Decrypt decrypts ciphertext and returns the plaintext.
+func (o *Orchestrator) Decrypt(ciphertext []byte) ([]byte, error) {
+	return o.tinkCrypto.Decrypt(ciphertext, o.aad)
 }
 
 // Metadata encryption
@@ -83,29 +98,46 @@ func (o *Orchestrator) DecryptMetadata(encrypted string) (map[string]string, err
 
 // Size calculations
 
-// ChunkSize returns the plaintext chunk size.
+// SegmentSize returns the Tink plaintext segment size (4KB).
+func (o *Orchestrator) SegmentSize() int {
+	return o.tinkCrypto.SegmentSize()
+}
+
+// ChunkSize returns the segment size (alias for backward compatibility).
 func (o *Orchestrator) ChunkSize() int {
-	return o.contentCrypto.ChunkSize()
+	return o.tinkCrypto.SegmentSize()
 }
 
 // CalcEncryptedSize converts plaintext size to encrypted size.
 func (o *Orchestrator) CalcEncryptedSize(plaintextSize int64) int64 {
-	return o.contentCrypto.CalcEncryptedSize(plaintextSize)
+	return o.tinkCrypto.CalcEncryptedSize(plaintextSize)
 }
 
 // CalcPlaintextSize converts encrypted size to plaintext size.
 func (o *Orchestrator) CalcPlaintextSize(encryptedSize int64) int64 {
-	return o.contentCrypto.CalcPlaintextSize(encryptedSize)
+	return o.tinkCrypto.CalcPlaintextSize(encryptedSize)
 }
 
 // Range calculations
 
-// CalculateChunks determines which chunks contain the requested byte range.
-func (o *Orchestrator) CalculateChunks(start, end int64) crypto.ChunkRange {
-	return o.rangeCalc.CalculateChunks(start, end)
+// CalculateRangeInfo determines which segments are needed for a plaintext range.
+func (o *Orchestrator) CalculateRangeInfo(plaintextStart, plaintextEnd, totalPlaintextSize int64) crypto.RangeInfo {
+	return o.tinkCrypto.CalculateRangeInfo(plaintextStart, plaintextEnd, totalPlaintextSize)
 }
 
-// EncryptedByteRange calculates the byte range in encrypted content.
-func (o *Orchestrator) EncryptedByteRange(cr crypto.ChunkRange) (start, end int64) {
-	return o.rangeCalc.EncryptedByteRange(cr)
+// Tink-specific accessors for multipart uploads
+
+// MasterKey returns the raw key material for manual segment encryption.
+func (o *Orchestrator) MasterKey() []byte {
+	return o.tinkCrypto.MasterKey()
+}
+
+// AAD returns the associated authenticated data.
+func (o *Orchestrator) AAD() []byte {
+	return o.aad
+}
+
+// TinkContentEncryptor returns the underlying Tink encryptor.
+func (o *Orchestrator) TinkContentEncryptor() *crypto.TinkContentEncryptor {
+	return o.tinkCrypto
 }

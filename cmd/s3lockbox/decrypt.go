@@ -61,11 +61,8 @@ func runDecrypt(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Create content encryptor
-	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
-	if err != nil {
-		return fmt.Errorf("create content encryptor: %w", err)
-	}
+	// Create Tink content encryptor
+	contentCrypto := crypto.NewTinkContentEncryptor(km.StreamingAEAD(), km.ContentKey(), km.SegmentSize())
 
 	// Handle recursive mode
 	if recursive {
@@ -82,7 +79,7 @@ func runDecrypt(cmd *cobra.Command, args []string) error {
 	return decryptFile(contentCrypto, inputPath, outputPath)
 }
 
-func decryptFile(contentCrypto crypto.ContentEncryptor, inputPath, outputPath string) error {
+func decryptFile(contentCrypto *crypto.TinkContentEncryptor, inputPath, outputPath string) error {
 	// Open input
 	var input io.Reader = os.Stdin
 	if inputPath != "" && inputPath != "-" {
@@ -112,7 +109,11 @@ func decryptFile(contentCrypto crypto.ContentEncryptor, inputPath, outputPath st
 		output = f
 	}
 
-	reader := contentCrypto.DecryptReader(input)
+	// Decrypt using streaming reader (nil AAD for local encryption)
+	reader, err := contentCrypto.DecryptReader(input, nil)
+	if err != nil {
+		return fmt.Errorf("init decrypt: %w", err)
+	}
 	if _, err := io.Copy(output, reader); err != nil {
 		return fmt.Errorf("decrypt: %w", err)
 	}
@@ -128,7 +129,7 @@ func decryptFile(contentCrypto crypto.ContentEncryptor, inputPath, outputPath st
 	return nil
 }
 
-func decryptRecursive(contentCrypto crypto.ContentEncryptor, inputDir, outputDir string) error {
+func decryptRecursive(contentCrypto *crypto.TinkContentEncryptor, inputDir, outputDir string) error {
 	var count int
 	err := filepath.Walk(inputDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {

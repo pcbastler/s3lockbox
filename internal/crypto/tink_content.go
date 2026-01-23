@@ -247,15 +247,16 @@ func (t *TinkContentEncryptor) CalcPlaintextSize(encryptedSize int64) int64 {
 // TinkRangeReader provides segment-based decryption for range requests.
 // It reads segments from the source and decrypts them on demand.
 type TinkRangeReader struct {
-	source       io.ReaderAt // Source for reading specific byte ranges
-	derivedKey   []byte
-	noncePrefix  []byte
-	segmentSize  int
-	totalSize    int64 // Total encrypted size
-	headerSize   int
+	source        io.ReaderAt // Source for reading specific byte ranges
+	derivedKey    []byte
+	noncePrefix   []byte
+	segmentSize   int
+	totalSize     int64 // Total encrypted size
+	headerSize    int
 	totalSegments uint32
 
 	// Current state
+	startSegment   uint32 // First segment to read (for startOffset application)
 	currentSegment uint32
 	endSegment     uint32
 	startOffset    int
@@ -276,20 +277,21 @@ func NewTinkRangeReader(
 	plaintextLength int64,
 ) *TinkRangeReader {
 	return &TinkRangeReader{
-		source:        source,
-		derivedKey:    derivedKey,
-		noncePrefix:   noncePrefix,
-		segmentSize:   segmentSize,
-		totalSize:     totalEncryptedSize,
-		headerSize:    headerSize,
-		totalSegments: rangeInfo.TotalSegments,
+		source:         source,
+		derivedKey:     derivedKey,
+		noncePrefix:    noncePrefix,
+		segmentSize:    segmentSize,
+		totalSize:      totalEncryptedSize,
+		headerSize:     headerSize,
+		totalSegments:  rangeInfo.TotalSegments,
+		startSegment:   rangeInfo.StartSegment,
 		currentSegment: rangeInfo.StartSegment,
-		endSegment:    rangeInfo.EndSegment,
-		startOffset:   rangeInfo.StartOffset,
-		endOffset:     rangeInfo.EndOffset,
-		buffer:        new(bytes.Buffer),
-		remaining:     plaintextLength,
-		done:          false,
+		endSegment:     rangeInfo.EndSegment,
+		startOffset:    rangeInfo.StartOffset,
+		endOffset:      rangeInfo.EndOffset,
+		buffer:         new(bytes.Buffer),
+		remaining:      plaintextLength,
+		done:           false,
 	}
 }
 
@@ -304,11 +306,6 @@ func (r *TinkRangeReader) Read(p []byte) (int, error) {
 		segment, err := r.decryptCurrentSegment()
 		if err != nil {
 			return 0, err
-		}
-
-		// Apply start offset for first segment
-		if r.currentSegment == r.endSegment && r.currentSegment > 0 && r.startOffset > 0 {
-			// This is handled in first read
 		}
 
 		r.buffer.Write(segment)
@@ -372,8 +369,8 @@ func (r *TinkRangeReader) decryptCurrentSegment() ([]byte, error) {
 		}
 	}
 
-	// Apply offset for first segment
-	if r.currentSegment == r.endSegment-uint32(r.endSegment-r.currentSegment) && r.startOffset > 0 {
+	// Apply offset for first segment only
+	if r.currentSegment == r.startSegment && r.startOffset > 0 {
 		if r.startOffset < len(plaintext) {
 			plaintext = plaintext[r.startOffset:]
 		}
@@ -430,6 +427,66 @@ func (t *TinkContentEncryptor) DecryptRangeFromReaderAt(
 		rangeInfo,
 		plaintextLength,
 	), nil
+}
+
+// MasterKey returns the raw key material for manual segment operations.
+// Used by multipart upload to derive segment keys.
+func (t *TinkContentEncryptor) MasterKey() []byte {
+	return t.masterKey
+}
+
+// Encrypt encrypts plaintext and returns the ciphertext including header.
+func (t *TinkContentEncryptor) Encrypt(plaintext, aad []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	w, err := t.NewEncryptingWriter(&buf, aad)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(plaintext); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// Decrypt decrypts ciphertext and returns the plaintext.
+func (t *TinkContentEncryptor) Decrypt(ciphertext, aad []byte) ([]byte, error) {
+	r, err := t.NewDecryptingReader(bytes.NewReader(ciphertext), aad)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(r)
+}
+
+// EncryptReader returns a reader that encrypts data on-the-fly.
+// This is a convenience wrapper for streaming encryption.
+func (t *TinkContentEncryptor) EncryptReader(r io.Reader, aad []byte) io.Reader {
+	pr, pw := io.Pipe()
+	go func() {
+		w, err := t.NewEncryptingWriter(pw, aad)
+		if err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		_, copyErr := io.Copy(w, r)
+		closeErr := w.Close()
+		if copyErr != nil {
+			pw.CloseWithError(copyErr)
+		} else if closeErr != nil {
+			pw.CloseWithError(closeErr)
+		} else {
+			pw.Close()
+		}
+	}()
+	return pr
+}
+
+// DecryptReader returns a reader that decrypts data on-the-fly.
+// This is a convenience wrapper for streaming decryption.
+func (t *TinkContentEncryptor) DecryptReader(r io.Reader, aad []byte) (io.Reader, error) {
+	return t.NewDecryptingReader(r, aad)
 }
 
 // S3ReaderAt wraps an S3 backend to provide io.ReaderAt interface.

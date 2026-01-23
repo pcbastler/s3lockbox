@@ -6,21 +6,21 @@ import (
 )
 
 // ChunkBuffer manages pending plaintext and encrypted data for multipart uploads.
-// It ensures chunks are properly aligned and S3 minimum part sizes are respected.
+// It ensures segments are properly aligned and S3 minimum part sizes are respected.
 type ChunkBuffer struct {
-	chunkSize   int
-	minPartSize int
+	segmentSize int // Plaintext segment size (4KB for Tink)
+	minPartSize int // S3 minimum part size (5MB)
 
-	pendingPlain     []byte         // Partial chunk from last completed part
+	pendingPlain     []byte         // Partial segment from last completed part
 	pendingEncrypted []byte         // Encrypted data < minPartSize waiting to be uploaded
 	lastCompletePart int            // Highest part number processed in order
 	waitingParts     map[int][]byte // Parts waiting for predecessor
 }
 
-// NewChunkBuffer creates a buffer for chunk-aligned multipart processing.
-func NewChunkBuffer(chunkSize, minPartSize int) *ChunkBuffer {
+// NewChunkBuffer creates a buffer for segment-aligned multipart processing.
+func NewChunkBuffer(segmentSize, minPartSize int) *ChunkBuffer {
 	return &ChunkBuffer{
-		chunkSize:    chunkSize,
+		segmentSize:  segmentSize,
 		minPartSize:  minPartSize,
 		waitingParts: make(map[int][]byte),
 	}
@@ -54,10 +54,10 @@ func (b *ChunkBuffer) ProcessParts(partNum int, plaintext []byte, encryptFunc fu
 		combined := append(b.pendingPlain, currentPlain...)
 
 		// Split into complete chunks + remainder
-		numComplete := len(combined) / b.chunkSize
-		toEncrypt := combined[:numComplete*b.chunkSize]
-		b.pendingPlain = make([]byte, len(combined)-numComplete*b.chunkSize)
-		copy(b.pendingPlain, combined[numComplete*b.chunkSize:])
+		numComplete := len(combined) / b.segmentSize
+		toEncrypt := combined[:numComplete*b.segmentSize]
+		b.pendingPlain = make([]byte, len(combined)-numComplete*b.segmentSize)
+		copy(b.pendingPlain, combined[numComplete*b.segmentSize:])
 
 		b.lastCompletePart = currentPart
 

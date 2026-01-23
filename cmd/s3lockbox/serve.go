@@ -73,10 +73,8 @@ The server requires a configuration file specifying:
 			return err
 		}
 
-		contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
-		if err != nil {
-			return err
-		}
+		// Use Tink Streaming AEAD for content encryption
+		tinkContentCrypto := crypto.NewTinkContentEncryptor(km.StreamingAEAD(), km.ContentKey(), km.SegmentSize())
 
 		metaCrypto, err := crypto.NewMetadataEncryptor(km.MetadataKey())
 		if err != nil {
@@ -92,10 +90,13 @@ The server requires a configuration file specifying:
 			"lifecycle_api", cfg.Features.LifecycleEnabled(),
 		)
 
-		// AAD warning
+		// Build AAD if enabled
+		var aad []byte
 		if cfg.Encryption.AAD.Enabled {
 			slog.Warn("AAD encryption enabled - CopyObject is disabled, existing data may be incompatible")
 			slog.Warn("AAD mode binds encrypted content to object paths for additional security")
+			// AAD can be configured or use a default; for now using empty (nil)
+			// Individual operations can override with path-specific AAD
 		}
 
 		// SigV4 authentication
@@ -103,8 +104,8 @@ The server requires a configuration file specifying:
 			slog.Info("AWS Signature V4 verification enabled", "credentials_count", len(cfg.Auth.SigV4.Credentials))
 		}
 
-		// Create encryption orchestrator
-		encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
+		// Create encryption orchestrator with Tink
+		encryptor := encryption.NewOrchestrator(pathCrypto, tinkContentCrypto, metaCrypto, aad)
 
 		// Create storage and multipart components
 		store := storage.NewStore(s3Backend, encryptor)

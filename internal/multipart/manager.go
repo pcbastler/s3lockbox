@@ -127,15 +127,37 @@ func (m *Manager) UploadPart(ctx context.Context, bucket, key, uploadID string, 
 }
 
 func (m *Manager) processParts(ctx context.Context, state *UploadState, partNum int, plaintext []byte, clientETag string) (string, error) {
+	segmentSize := m.encryptor.SegmentSize()
+
 	encryptFunc := func(data []byte) ([]byte, error) {
-		var reader io.Reader
-		if !state.HeaderWritten {
-			reader = m.encryptor.EncryptReader(bytes.NewReader(data))
+		if !state.TinkState.HeaderWritten {
+			// First part: Use Tink streaming encryption (generates header)
+			encrypted, err := io.ReadAll(m.encryptor.EncryptReader(bytes.NewReader(data)))
+			if err != nil {
+				return nil, err
+			}
+			// Extract state from encrypted data for subsequent parts
+			if err := state.TinkState.InitFromFirstPart(encrypted, m.encryptor.MasterKey(), m.encryptor.AAD()); err != nil {
+				return nil, fmt.Errorf("init tink state: %w", err)
+			}
 			state.HeaderWritten = true
-		} else {
-			reader = m.encryptor.EncryptReaderNoHeader(bytes.NewReader(data))
+			return encrypted, nil
 		}
-		return io.ReadAll(reader)
+
+		// Subsequent parts: Manual segment encryption with stored state
+		var encrypted []byte
+		for len(data) >= segmentSize {
+			segment := data[:segmentSize]
+			data = data[segmentSize:]
+			// isLast = false during streaming (final segment handled in Complete)
+			enc, err := state.TinkState.EncryptSegment(segment, false)
+			if err != nil {
+				return nil, err
+			}
+			encrypted = append(encrypted, enc...)
+		}
+		// Any remaining data < segmentSize is kept in pendingPlain by ChunkBuffer
+		return encrypted, nil
 	}
 
 	dataToUpload, err := state.Buffer.ProcessParts(partNum, plaintext, encryptFunc)
@@ -186,15 +208,37 @@ func (m *Manager) Complete(ctx context.Context, bucket, key, uploadID string, pa
 
 	// Upload any remaining data as final part
 	if state != nil && state.Buffer.HasPendingData() {
+		segmentSize := m.encryptor.SegmentSize()
+
 		encryptFunc := func(data []byte) ([]byte, error) {
-			var reader io.Reader
-			if !state.HeaderWritten {
-				reader = m.encryptor.EncryptReader(bytes.NewReader(data))
+			if !state.TinkState.HeaderWritten {
+				// Edge case: all data fits in final flush (small file)
+				encrypted, err := io.ReadAll(m.encryptor.EncryptReader(bytes.NewReader(data)))
+				if err != nil {
+					return nil, err
+				}
 				state.HeaderWritten = true
-			} else {
-				reader = m.encryptor.EncryptReaderNoHeader(bytes.NewReader(data))
+				return encrypted, nil
 			}
-			return io.ReadAll(reader)
+
+			// Final part: encrypt remaining segments with isLast=true for last segment
+			var encrypted []byte
+			for len(data) > 0 {
+				isLast := len(data) <= segmentSize
+				segLen := segmentSize
+				if len(data) < segmentSize {
+					segLen = len(data)
+				}
+				segment := data[:segLen]
+				data = data[segLen:]
+
+				enc, err := state.TinkState.EncryptSegment(segment, isLast)
+				if err != nil {
+					return nil, err
+				}
+				encrypted = append(encrypted, enc...)
+			}
+			return encrypted, nil
 		}
 
 		finalData, err := state.Buffer.Flush(encryptFunc)

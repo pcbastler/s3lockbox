@@ -6,6 +6,9 @@ import (
 	"io"
 	"testing"
 
+	"github.com/tink-crypto/tink-go/v2/keyset"
+	"github.com/tink-crypto/tink-go/v2/streamingaead"
+
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/encryption"
@@ -168,7 +171,10 @@ func TestManager_OutOfOrderParts(t *testing.T) {
 	}
 
 	// Verify we can decrypt the content
-	decReader := manager.encryptor.DecryptReader(bytes.NewReader(data))
+	decReader, err := manager.encryptor.DecryptReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("DecryptReader failed: %v", err)
+	}
 	decrypted, err := io.ReadAll(decReader)
 	if err != nil {
 		t.Fatalf("decrypt failed: %v", err)
@@ -209,9 +215,22 @@ func newTestManager(t *testing.T, minPartSize int) (*Manager, *backend.MockS3Bac
 	}
 
 	pathCrypto, _ := crypto.NewPathEncryptor(key)
-	contentCrypto, _ := crypto.NewContentEncryptor(key)
+
+	// Create Tink keyset handle for Streaming AEAD
+	handle, err := keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
+	if err != nil {
+		t.Fatalf("NewHandle failed: %v", err)
+	}
+
+	saead, err := streamingaead.New(handle)
+	if err != nil {
+		t.Fatalf("streamingaead.New failed: %v", err)
+	}
+
+	tinkCrypto := crypto.NewTinkContentEncryptor(saead, key, 4096)
+
 	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
-	encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
+	encryptor := encryption.NewOrchestrator(pathCrypto, tinkCrypto, metaCrypto, nil)
 
 	mockBackend := backend.NewMockS3Backend()
 	mockBackend.CreateBucket(testBucket)

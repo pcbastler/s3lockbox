@@ -74,11 +74,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
-	if err != nil {
-		slog.Error("failed to create content encryptor", "error", err)
-		os.Exit(1)
-	}
+	// Use Tink Streaming AEAD for content encryption
+	tinkContentCrypto := crypto.NewTinkContentEncryptor(km.StreamingAEAD(), km.ContentKey(), km.SegmentSize())
 
 	metaCrypto, err := crypto.NewMetadataEncryptor(km.MetadataKey())
 	if err != nil {
@@ -88,8 +85,8 @@ func main() {
 
 	slog.Info("crypto initialized", "primary_key_id", km.PrimaryKeyID(), "segment_size", km.SegmentSize())
 
-	// Create encryption orchestrator
-	encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
+	// Create encryption orchestrator with Tink (no AAD for this entry point)
+	encryptor := encryption.NewOrchestrator(pathCrypto, tinkContentCrypto, metaCrypto, nil)
 
 	// Create storage and multipart components
 	store := storage.NewStore(s3Backend, encryptor)

@@ -19,11 +19,14 @@ type UploadState struct {
 	// S3 part tracking
 	NextS3PartNum int            // Next part number to use when uploading to S3
 	RealParts     map[int]string // S3 part number -> ETag (only for actually uploaded parts)
-	HeaderWritten bool           // Whether the 4-byte header has been written to S3
+	HeaderWritten bool           // Whether the encryption header has been written to S3
+
+	// Tink-specific state for Streaming AEAD
+	TinkState *TinkMultipartState
 }
 
 // NewUploadState creates a new upload state.
-func NewUploadState(uploadID, encKey, bucket string, metadata map[string]string, chunkSize, minPartSize int) *UploadState {
+func NewUploadState(uploadID, encKey, bucket string, metadata map[string]string, segmentSize, minPartSize int) *UploadState {
 	now := time.Now()
 	return &UploadState{
 		UploadID:       uploadID,
@@ -32,8 +35,9 @@ func NewUploadState(uploadID, encKey, bucket string, metadata map[string]string,
 		Metadata:       metadata,
 		CreatedAt:      now,
 		LastAccessedAt: now,
-		Buffer:         NewChunkBuffer(chunkSize, minPartSize),
+		Buffer:         NewChunkBuffer(segmentSize, minPartSize),
 		RealParts:      make(map[int]string),
+		TinkState:      NewTinkMultipartState(),
 	}
 }
 

@@ -6,6 +6,9 @@ import (
 	"io"
 	"testing"
 
+	"github.com/tink-crypto/tink-go/v2/keyset"
+	"github.com/tink-crypto/tink-go/v2/streamingaead"
+
 	"s3lockbox/internal/types"
 )
 
@@ -18,33 +21,44 @@ var benchKey = func() []byte {
 	return key
 }()
 
+// Create a Tink encryptor for benchmarks
+func newBenchTinkEncryptor(b *testing.B) *TinkContentEncryptor {
+	b.Helper()
+	handle, err := keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
+	if err != nil {
+		b.Fatalf("keyset.NewHandle failed: %v", err)
+	}
+	saead, err := streamingaead.New(handle)
+	if err != nil {
+		b.Fatalf("streamingaead.New failed: %v", err)
+	}
+	return NewTinkContentEncryptor(saead, benchKey, types.TinkSegmentSize)
+}
+
 // ============== Content Encryption Benchmarks ==============
 
-func BenchmarkContentEncrypt1KB(b *testing.B) {
-	benchmarkContentEncrypt(b, 1024)
+func BenchmarkTinkEncrypt1KB(b *testing.B) {
+	benchmarkTinkEncrypt(b, 1024)
 }
 
-func BenchmarkContentEncrypt64KB(b *testing.B) {
-	benchmarkContentEncrypt(b, 64*1024)
+func BenchmarkTinkEncrypt64KB(b *testing.B) {
+	benchmarkTinkEncrypt(b, 64*1024)
 }
 
-func BenchmarkContentEncrypt1MB(b *testing.B) {
-	benchmarkContentEncrypt(b, 1024*1024)
+func BenchmarkTinkEncrypt1MB(b *testing.B) {
+	benchmarkTinkEncrypt(b, 1024*1024)
 }
 
-func BenchmarkContentEncrypt10MB(b *testing.B) {
-	benchmarkContentEncrypt(b, 10*1024*1024)
+func BenchmarkTinkEncrypt10MB(b *testing.B) {
+	benchmarkTinkEncrypt(b, 10*1024*1024)
 }
 
-func BenchmarkContentEncrypt100MB(b *testing.B) {
-	benchmarkContentEncrypt(b, 100*1024*1024)
+func BenchmarkTinkEncrypt100MB(b *testing.B) {
+	benchmarkTinkEncrypt(b, 100*1024*1024)
 }
 
-func benchmarkContentEncrypt(b *testing.B, size int) {
-	enc, err := NewContentEncryptor(benchKey)
-	if err != nil {
-		b.Fatal(err)
-	}
+func benchmarkTinkEncrypt(b *testing.B, size int) {
+	enc := newBenchTinkEncryptor(b)
 
 	data := make([]byte, size)
 	rand.Read(data)
@@ -53,39 +67,36 @@ func benchmarkContentEncrypt(b *testing.B, size int) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		_, err := enc.Encrypt(data)
+		_, err := enc.Encrypt(data, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
 	}
 }
 
-func BenchmarkContentDecrypt1KB(b *testing.B) {
-	benchmarkContentDecrypt(b, 1024)
+func BenchmarkTinkDecrypt1KB(b *testing.B) {
+	benchmarkTinkDecrypt(b, 1024)
 }
 
-func BenchmarkContentDecrypt64KB(b *testing.B) {
-	benchmarkContentDecrypt(b, 64*1024)
+func BenchmarkTinkDecrypt64KB(b *testing.B) {
+	benchmarkTinkDecrypt(b, 64*1024)
 }
 
-func BenchmarkContentDecrypt1MB(b *testing.B) {
-	benchmarkContentDecrypt(b, 1024*1024)
+func BenchmarkTinkDecrypt1MB(b *testing.B) {
+	benchmarkTinkDecrypt(b, 1024*1024)
 }
 
-func BenchmarkContentDecrypt10MB(b *testing.B) {
-	benchmarkContentDecrypt(b, 10*1024*1024)
+func BenchmarkTinkDecrypt10MB(b *testing.B) {
+	benchmarkTinkDecrypt(b, 10*1024*1024)
 }
 
-func benchmarkContentDecrypt(b *testing.B, size int) {
-	enc, err := NewContentEncryptor(benchKey)
-	if err != nil {
-		b.Fatal(err)
-	}
+func benchmarkTinkDecrypt(b *testing.B, size int) {
+	enc := newBenchTinkEncryptor(b)
 
 	data := make([]byte, size)
 	rand.Read(data)
 
-	encrypted, err := enc.Encrypt(data)
+	encrypted, err := enc.Encrypt(data, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -94,7 +105,7 @@ func benchmarkContentDecrypt(b *testing.B, size int) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		_, err := enc.Decrypt(encrypted)
+		_, err := enc.Decrypt(encrypted, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -103,19 +114,16 @@ func benchmarkContentDecrypt(b *testing.B, size int) {
 
 // ============== Streaming Encryption Benchmarks ==============
 
-func BenchmarkContentEncryptStream1MB(b *testing.B) {
-	benchmarkContentEncryptStream(b, 1024*1024)
+func BenchmarkTinkEncryptStream1MB(b *testing.B) {
+	benchmarkTinkEncryptStream(b, 1024*1024)
 }
 
-func BenchmarkContentEncryptStream10MB(b *testing.B) {
-	benchmarkContentEncryptStream(b, 10*1024*1024)
+func BenchmarkTinkEncryptStream10MB(b *testing.B) {
+	benchmarkTinkEncryptStream(b, 10*1024*1024)
 }
 
-func benchmarkContentEncryptStream(b *testing.B, size int) {
-	enc, err := NewContentEncryptor(benchKey)
-	if err != nil {
-		b.Fatal(err)
-	}
+func benchmarkTinkEncryptStream(b *testing.B, size int) {
+	enc := newBenchTinkEncryptor(b)
 
 	data := make([]byte, size)
 	rand.Read(data)
@@ -124,7 +132,7 @@ func benchmarkContentEncryptStream(b *testing.B, size int) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		reader := enc.EncryptReader(bytes.NewReader(data))
+		reader := enc.EncryptReader(bytes.NewReader(data), nil)
 		_, err := io.Copy(io.Discard, reader)
 		if err != nil {
 			b.Fatal(err)
@@ -132,24 +140,21 @@ func benchmarkContentEncryptStream(b *testing.B, size int) {
 	}
 }
 
-func BenchmarkContentDecryptStream1MB(b *testing.B) {
-	benchmarkContentDecryptStream(b, 1024*1024)
+func BenchmarkTinkDecryptStream1MB(b *testing.B) {
+	benchmarkTinkDecryptStream(b, 1024*1024)
 }
 
-func BenchmarkContentDecryptStream10MB(b *testing.B) {
-	benchmarkContentDecryptStream(b, 10*1024*1024)
+func BenchmarkTinkDecryptStream10MB(b *testing.B) {
+	benchmarkTinkDecryptStream(b, 10*1024*1024)
 }
 
-func benchmarkContentDecryptStream(b *testing.B, size int) {
-	enc, err := NewContentEncryptor(benchKey)
-	if err != nil {
-		b.Fatal(err)
-	}
+func benchmarkTinkDecryptStream(b *testing.B, size int) {
+	enc := newBenchTinkEncryptor(b)
 
 	data := make([]byte, size)
 	rand.Read(data)
 
-	encrypted, err := enc.Encrypt(data)
+	encrypted, err := enc.Encrypt(data, nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -158,8 +163,11 @@ func benchmarkContentDecryptStream(b *testing.B, size int) {
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
-		reader := enc.DecryptReader(bytes.NewReader(encrypted))
-		_, err := io.Copy(io.Discard, reader)
+		reader, err := enc.DecryptReader(bytes.NewReader(encrypted), nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, reader)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -314,10 +322,12 @@ func benchmarkMetadataDecrypt(b *testing.B, metadata map[string]string) {
 
 // ============== Size Calculation Benchmarks ==============
 
-func BenchmarkCalcEncryptedSize(b *testing.B) {
-	enc, _ := NewContentEncryptor(benchKey)
+func BenchmarkTinkCalcEncryptedSize(b *testing.B) {
+	enc := newBenchTinkEncryptor(b)
 
 	sizes := []int64{1024, 64 * 1024, 1024 * 1024, 100 * 1024 * 1024}
+
+	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
 		for _, size := range sizes {
@@ -326,8 +336,8 @@ func BenchmarkCalcEncryptedSize(b *testing.B) {
 	}
 }
 
-func BenchmarkCalcPlaintextSize(b *testing.B) {
-	enc, _ := NewContentEncryptor(benchKey)
+func BenchmarkTinkCalcPlaintextSize(b *testing.B) {
+	enc := newBenchTinkEncryptor(b)
 
 	// Pre-calculate some encrypted sizes
 	encSizes := make([]int64, 4)
@@ -347,16 +357,16 @@ func BenchmarkCalcPlaintextSize(b *testing.B) {
 
 // ============== Range Calculation Benchmarks ==============
 
-func BenchmarkRangeCalculation(b *testing.B) {
-	rc := NewRangeCalculator(types.ChunkSize)
+func BenchmarkTinkRangeCalculation(b *testing.B) {
+	enc := newBenchTinkEncryptor(b)
 
 	b.ResetTimer()
 
 	for i := 0; i < b.N; i++ {
 		// Simulate various range requests
-		rc.CalculateChunks(0, 1023)
-		rc.CalculateChunks(0, 65535)
-		rc.CalculateChunks(1000, 100000)
-		rc.CalculateChunks(1000000, 2000000)
+		enc.CalculateRangeInfo(0, 1023, 1024*1024)
+		enc.CalculateRangeInfo(0, 65535, 1024*1024)
+		enc.CalculateRangeInfo(1000, 100000, 1024*1024)
+		enc.CalculateRangeInfo(1000000, 2000000, 10*1024*1024)
 	}
 }

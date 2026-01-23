@@ -55,18 +55,16 @@ func InitS3Context(cmd *cobra.Command) (*S3Context, error) {
 		return nil, fmt.Errorf("create path encryptor: %w", err)
 	}
 
-	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
-	if err != nil {
-		return nil, fmt.Errorf("create content encryptor: %w", err)
-	}
+	// Use Tink Streaming AEAD for content encryption
+	tinkContentCrypto := crypto.NewTinkContentEncryptor(km.StreamingAEAD(), km.ContentKey(), km.SegmentSize())
 
 	metaCrypto, err := crypto.NewMetadataEncryptor(km.MetadataKey())
 	if err != nil {
 		return nil, fmt.Errorf("create metadata encryptor: %w", err)
 	}
 
-	// Create encryption orchestrator and store
-	encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
+	// Create encryption orchestrator with Tink (no AAD for CLI commands)
+	encryptor := encryption.NewOrchestrator(pathCrypto, tinkContentCrypto, metaCrypto, nil)
 	store := storage.NewStore(s3Backend, encryptor)
 
 	return &S3Context{

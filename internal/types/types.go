@@ -6,26 +6,8 @@ import (
 	"time"
 )
 
-// Encryption constants
+// Common encryption constants
 const (
-	// ChunkSize is the plaintext size per chunk (64 KB)
-	ChunkSize = 64 * 1024
-
-	// NonceSize is the GCM nonce size in bytes
-	NonceSize = 12
-
-	// TagSize is the GCM authentication tag size in bytes
-	TagSize = 16
-
-	// HeaderSize is the chunk size header in bytes
-	HeaderSize = 4
-
-	// ChunkOverhead is the encryption overhead per chunk (nonce + tag)
-	ChunkOverhead = NonceSize + TagSize
-
-	// EncryptedChunkSize is the total size of one encrypted chunk
-	EncryptedChunkSize = ChunkSize + ChunkOverhead
-
 	// MaxPathLength is the maximum plaintext path length
 	MaxPathLength = 760
 
@@ -34,6 +16,27 @@ const (
 
 	// AES256KeySize is the required key size for AES-256
 	AES256KeySize = 32
+)
+
+// Tink Streaming AEAD constants
+const (
+	// TinkSegmentSize is the plaintext segment size (4KB)
+	TinkSegmentSize = 4096
+
+	// TinkHeaderSize is the Tink streaming header size (1 + 32 salt + 7 nonce prefix)
+	TinkHeaderSize = 40
+
+	// TinkSaltSize is the HKDF salt size
+	TinkSaltSize = 32
+
+	// TinkNoncePrefixSize is the nonce prefix size
+	TinkNoncePrefixSize = 7
+
+	// TinkTagSize is the GCM authentication tag size
+	TinkTagSize = 16
+
+	// TinkEncryptedSegmentSize is the ciphertext segment size (plaintext + tag)
+	TinkEncryptedSegmentSize = TinkSegmentSize + TinkTagSize
 )
 
 // S3Object represents an object in listing responses.
