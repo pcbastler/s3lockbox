@@ -68,7 +68,12 @@ func (h *Handler) RouterWithOptions(opts RouterOptions) http.Handler {
 		r.Use(middleware.Metrics)
 	}
 
-	// 8. Audit Logging (last middleware to capture final state)
+	// 8. AWS Signature V4 Verification (if enabled)
+	if opts.Config.Auth.SigV4.Enabled {
+		r.Use(middleware.SigV4Auth(opts.Config))
+	}
+
+	// 9. Audit Logging (last middleware to capture final state)
 	if opts.AuditLogger != nil {
 		r.Use(middleware.Audit(opts.AuditLogger))
 	}
@@ -96,6 +101,8 @@ func (h *Handler) RouterWithOptions(opts RouterOptions) http.Handler {
 		// Bucket operations (exact path match)
 		r.Head("/", h.handleHeadBucket)
 		r.Get("/", h.handleListObjects)
+		r.Put("/", h.handleBucketPut)    // For ?lifecycle
+		r.Delete("/", h.handleBucketDelete) // For ?lifecycle
 
 		// Object operations - use /* wildcard to capture all remaining path segments
 		// This correctly handles paths like /bucket/folder/subfolder/file.txt

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"log/slog"
@@ -138,6 +139,26 @@ func (s *Store) Delete(ctx context.Context, bucket, key string) error {
 	slog.Info("DELETE", "bucket", bucket, "path", key, "encrypted_path", encKey)
 
 	return s.backend.DeleteObject(ctx, bucket, encKey)
+}
+
+// CopyObject copies an object using server-side copy.
+// Since content encryption has no AAD, the encrypted content can be copied directly.
+func (s *Store) CopyObject(ctx context.Context, srcBucket, srcKey, dstBucket, dstKey string) error {
+	// Encrypt both paths
+	encSrcKey, err := s.encryptor.EncryptPath(srcKey)
+	if err != nil {
+		return types.NewProxyErrorWithInternal(types.ErrInternalError, types.ErrCodePathEncryption, err)
+	}
+
+	encDstKey, err := s.encryptor.EncryptPath(dstKey)
+	if err != nil {
+		return types.NewProxyErrorWithInternal(types.ErrInternalError, types.ErrCodePathEncryption, err)
+	}
+
+	slog.Info("COPY", "src_bucket", srcBucket, "src_path", srcKey, "dst_bucket", dstBucket, "dst_path", dstKey)
+
+	// Server-side copy - metadata is copied as-is (already encrypted)
+	return s.backend.CopyObject(ctx, srcBucket, encSrcKey, dstBucket, encDstKey)
 }
 
 // Head gets object metadata with corrected size.
@@ -294,4 +315,116 @@ type closingReader struct {
 
 func (c *closingReader) Close() error {
 	return c.closer.Close()
+}
+
+// PutBucketLifecycle sets a lifecycle configuration with encrypted prefixes.
+func (s *Store) PutBucketLifecycle(ctx context.Context, bucket string, configXML []byte) error {
+	// Parse the lifecycle configuration
+	var lc types.LifecycleConfiguration
+	if err := xml.Unmarshal(configXML, &lc); err != nil {
+		return types.NewProxyErrorWithInternal(types.ErrInvalidRequest, types.ErrCodeLifecycleConfig, err)
+	}
+
+	// Encrypt all prefixes in the configuration
+	for i := range lc.Rules {
+		rule := &lc.Rules[i]
+
+		// Handle Filter.Prefix
+		if rule.Filter != nil && rule.Filter.Prefix != "" {
+			encPrefix, err := s.encryptor.EncryptPrefix(rule.Filter.Prefix)
+			if err != nil {
+				return types.NewProxyErrorWithInternal(types.ErrInternalError, types.ErrCodePathEncryption, err)
+			}
+			rule.Filter.Prefix = encPrefix
+		}
+
+		// Handle Filter.And.Prefix
+		if rule.Filter != nil && rule.Filter.And != nil && rule.Filter.And.Prefix != "" {
+			encPrefix, err := s.encryptor.EncryptPrefix(rule.Filter.And.Prefix)
+			if err != nil {
+				return types.NewProxyErrorWithInternal(types.ErrInternalError, types.ErrCodePathEncryption, err)
+			}
+			rule.Filter.And.Prefix = encPrefix
+		}
+
+		// Handle legacy Prefix field
+		if rule.Prefix != "" {
+			encPrefix, err := s.encryptor.EncryptPrefix(rule.Prefix)
+			if err != nil {
+				return types.NewProxyErrorWithInternal(types.ErrInternalError, types.ErrCodePathEncryption, err)
+			}
+			rule.Prefix = encPrefix
+		}
+	}
+
+	// Re-marshal the modified configuration
+	encryptedConfig, err := xml.Marshal(lc)
+	if err != nil {
+		return types.NewProxyErrorWithInternal(types.ErrInternalError, types.ErrCodeLifecycleConfig, err)
+	}
+
+	slog.Info("PUT-LIFECYCLE", "bucket", bucket, "rules", len(lc.Rules))
+
+	return s.backend.PutBucketLifecycle(ctx, bucket, encryptedConfig)
+}
+
+// GetBucketLifecycle retrieves a lifecycle configuration with decrypted prefixes.
+func (s *Store) GetBucketLifecycle(ctx context.Context, bucket string) ([]byte, error) {
+	configXML, err := s.backend.GetBucketLifecycle(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+
+	// Parse the lifecycle configuration
+	var lc types.LifecycleConfiguration
+	if err := xml.Unmarshal(configXML, &lc); err != nil {
+		return nil, types.NewProxyErrorWithInternal(types.ErrInternalError, types.ErrCodeLifecycleConfig, err)
+	}
+
+	// Decrypt all prefixes in the configuration
+	for i := range lc.Rules {
+		rule := &lc.Rules[i]
+
+		// Handle Filter.Prefix
+		if rule.Filter != nil && rule.Filter.Prefix != "" {
+			decPrefix, err := s.encryptor.DecryptPath(rule.Filter.Prefix)
+			if err != nil {
+				// Skip rules we can't decrypt (might be from different key)
+				slog.Warn("failed to decrypt lifecycle prefix", "error", err)
+				continue
+			}
+			rule.Filter.Prefix = decPrefix
+		}
+
+		// Handle Filter.And.Prefix
+		if rule.Filter != nil && rule.Filter.And != nil && rule.Filter.And.Prefix != "" {
+			decPrefix, err := s.encryptor.DecryptPath(rule.Filter.And.Prefix)
+			if err != nil {
+				slog.Warn("failed to decrypt lifecycle and-prefix", "error", err)
+				continue
+			}
+			rule.Filter.And.Prefix = decPrefix
+		}
+
+		// Handle legacy Prefix field
+		if rule.Prefix != "" {
+			decPrefix, err := s.encryptor.DecryptPath(rule.Prefix)
+			if err != nil {
+				slog.Warn("failed to decrypt lifecycle legacy prefix", "error", err)
+				continue
+			}
+			rule.Prefix = decPrefix
+		}
+	}
+
+	slog.Info("GET-LIFECYCLE", "bucket", bucket, "rules", len(lc.Rules))
+
+	// Re-marshal the decrypted configuration
+	return xml.Marshal(lc)
+}
+
+// DeleteBucketLifecycle removes the lifecycle configuration from a bucket.
+func (s *Store) DeleteBucketLifecycle(ctx context.Context, bucket string) error {
+	slog.Info("DELETE-LIFECYCLE", "bucket", bucket)
+	return s.backend.DeleteBucketLifecycle(ctx, bucket)
 }

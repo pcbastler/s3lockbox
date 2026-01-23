@@ -7,9 +7,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
+	"s3lockbox/internal/config"
 	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/multipart"
 	"s3lockbox/internal/storage"
@@ -23,6 +25,41 @@ type Handler struct {
 	store     *storage.Store
 	multipart *multipart.Manager
 	presign   PresignService
+	config    *config.Config
+}
+
+// checkConditionalHeaders checks If-Match and If-None-Match headers.
+// Returns true if the request should continue, false if a response was sent.
+func (h *Handler) checkConditionalHeaders(w http.ResponseWriter, r *http.Request, etag string) bool {
+	// Skip if feature is disabled
+	if !h.config.Features.ConditionalRequestsEnabled() {
+		return true
+	}
+
+	// Handle If-None-Match (typically used for caching)
+	if ifNoneMatch := r.Header.Get("If-None-Match"); ifNoneMatch != "" {
+		// Normalize ETag for comparison (handle with/without quotes)
+		normalizedETag := strings.Trim(etag, "\"")
+		normalizedMatch := strings.Trim(ifNoneMatch, "\"")
+
+		if normalizedMatch == "*" || normalizedMatch == normalizedETag {
+			w.WriteHeader(http.StatusNotModified)
+			return false
+		}
+	}
+
+	// Handle If-Match (typically used for conditional updates)
+	if ifMatch := r.Header.Get("If-Match"); ifMatch != "" {
+		normalizedETag := strings.Trim(etag, "\"")
+		normalizedMatch := strings.Trim(ifMatch, "\"")
+
+		if normalizedMatch != "*" && normalizedMatch != normalizedETag {
+			h.writeError(w, types.ErrPreconditionFailed)
+			return false
+		}
+	}
+
+	return true
 }
 
 // normalizeKey cleans up and validates an object key.
@@ -42,11 +79,12 @@ func normalizeKey(key string) string {
 }
 
 // NewHandler creates the HTTP handler.
-func NewHandler(store *storage.Store, mp *multipart.Manager, presign PresignService) *Handler {
+func NewHandler(store *storage.Store, mp *multipart.Manager, presign PresignService, cfg *config.Config) *Handler {
 	return &Handler{
 		store:     store,
 		multipart: mp,
 		presign:   presign,
+		config:    cfg,
 	}
 }
 
@@ -62,6 +100,8 @@ func (h *Handler) Router() http.Handler {
 		// Bucket operations (exact path match)
 		r.Head("/", h.handleHeadBucket)
 		r.Get("/", h.handleListObjects)
+		r.Put("/", h.handleBucketPut)       // For ?lifecycle
+		r.Delete("/", h.handleBucketDelete) // For ?lifecycle
 
 		// Object operations - use /* wildcard to capture all remaining path segments
 		// This correctly handles paths like /bucket/folder/subfolder/file.txt
@@ -122,8 +162,36 @@ func (h *Handler) handleHeadBucket(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// handleBucketPut handles PUT /{bucket} (for ?lifecycle)
+func (h *Handler) handleBucketPut(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("lifecycle") {
+		h.handleBucketLifecycle(w, r)
+		return
+	}
+
+	// No other bucket PUT operations supported yet
+	h.writeError(w, types.ErrNotImplemented)
+}
+
+// handleBucketDelete handles DELETE /{bucket} (for ?lifecycle)
+func (h *Handler) handleBucketDelete(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("lifecycle") {
+		h.handleBucketLifecycle(w, r)
+		return
+	}
+
+	// No other bucket DELETE operations supported yet
+	h.writeError(w, types.ErrNotImplemented)
+}
+
 // handleListObjects handles GET /{bucket}
 func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request) {
+	// Check for lifecycle query parameter
+	if r.URL.Query().Has("lifecycle") {
+		h.handleBucketLifecycle(w, r)
+		return
+	}
+
 	bucket := chi.URLParam(r, "bucket")
 	query := r.URL.Query()
 
@@ -158,7 +226,87 @@ func (h *Handler) handlePutOrMultipart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check for copy operation (x-amz-copy-source header)
+	if copySource := r.Header.Get("x-amz-copy-source"); copySource != "" {
+		h.handleCopyObject(w, r, copySource)
+		return
+	}
+
 	h.handlePutObject(w, r)
+}
+
+// handleCopyObject handles PUT with x-amz-copy-source header.
+func (h *Handler) handleCopyObject(w http.ResponseWriter, r *http.Request, copySource string) {
+	// Check if feature is enabled
+	if !h.config.Features.CopyObjectEnabled() {
+		h.writeError(w, types.ErrNotImplemented)
+		return
+	}
+
+	// Check if AAD is enabled (CopyObject not supported with AAD)
+	if h.config.Encryption.AAD.Enabled {
+		h.writeError(w, &types.ProxyError{
+			Code:       "NotImplemented",
+			Message:    "CopyObject not supported when AAD is enabled. Disable AAD or use GET+PUT.",
+			HTTPStatus: 501,
+		})
+		return
+	}
+
+	dstBucket := chi.URLParam(r, "bucket")
+	dstKey := normalizeKey(chi.URLParam(r, "*"))
+
+	if dstKey == "" {
+		h.writeError(w, types.ErrInvalidRequest)
+		return
+	}
+
+	// Parse copy source: /bucket/key or bucket/key
+	srcBucket, srcKey, err := parseCopySource(copySource)
+	if err != nil {
+		h.writeError(w, types.ErrInvalidCopySource)
+		return
+	}
+
+	if err := h.store.CopyObject(r.Context(), srcBucket, srcKey, dstBucket, dstKey); err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	// Return CopyObjectResult XML
+	type CopyObjectResult struct {
+		XMLName      xml.Name `xml:"CopyObjectResult"`
+		LastModified string   `xml:"LastModified"`
+		ETag         string   `xml:"ETag"`
+	}
+
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	xml.NewEncoder(w).Encode(CopyObjectResult{
+		LastModified: "2024-01-01T00:00:00.000Z", // Placeholder, ideally from backend
+		ETag:         `""`,
+	})
+}
+
+// parseCopySource parses the x-amz-copy-source header.
+// Format: /bucket/key or bucket/key (URL-encoded)
+func parseCopySource(source string) (bucket, key string, err error) {
+	// Remove leading slash if present
+	source = strings.TrimPrefix(source, "/")
+
+	// URL decode
+	decoded, err := url.PathUnescape(source)
+	if err != nil {
+		return "", "", err
+	}
+
+	// Split into bucket and key
+	parts := strings.SplitN(decoded, "/", 2)
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return "", "", fmt.Errorf("invalid copy source format")
+	}
+
+	return parts[0], parts[1], nil
 }
 
 // handlePutObject handles PUT /{bucket}/{key}
@@ -221,6 +369,11 @@ func (h *Handler) doGetObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		return
 	}
 	defer body.Close()
+
+	// Check conditional headers (If-Match, If-None-Match)
+	if meta.ETag != "" && !h.checkConditionalHeaders(w, r, meta.ETag) {
+		return // Response already sent (304 or 412)
+	}
 
 	// Set headers
 	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
@@ -319,6 +472,11 @@ func (h *Handler) handleHeadObject(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.writeError(w, err)
 		return
+	}
+
+	// Check conditional headers (If-Match, If-None-Match)
+	if meta.ETag != "" && !h.checkConditionalHeaders(w, r, meta.ETag) {
+		return // Response already sent (304 or 412)
 	}
 
 	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
@@ -549,6 +707,68 @@ func (h *Handler) writeListResponse(w http.ResponseWriter, bucket, prefix, delim
 	xml.NewEncoder(w).Encode(resp)
 }
 
+// handleBucketLifecycle handles lifecycle operations on buckets.
+// Routes: PUT/GET/DELETE /{bucket}?lifecycle
+func (h *Handler) handleBucketLifecycle(w http.ResponseWriter, r *http.Request) {
+	// Check if feature is enabled
+	if !h.config.Features.LifecycleEnabled() {
+		h.writeError(w, types.ErrNotImplemented)
+		return
+	}
+
+	bucket := chi.URLParam(r, "bucket")
+
+	switch r.Method {
+	case http.MethodPut:
+		h.handlePutBucketLifecycle(w, r, bucket)
+	case http.MethodGet:
+		h.handleGetBucketLifecycle(w, r, bucket)
+	case http.MethodDelete:
+		h.handleDeleteBucketLifecycle(w, r, bucket)
+	default:
+		h.writeError(w, types.ErrInvalidRequest)
+	}
+}
+
+// handlePutBucketLifecycle handles PUT /{bucket}?lifecycle
+func (h *Handler) handlePutBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket string) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		h.writeError(w, types.NewProxyError(types.ErrInvalidRequest, err))
+		return
+	}
+
+	if err := h.store.PutBucketLifecycle(r.Context(), bucket, body); err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleGetBucketLifecycle handles GET /{bucket}?lifecycle
+func (h *Handler) handleGetBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket string) {
+	configXML, err := h.store.GetBucketLifecycle(r.Context(), bucket)
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/xml")
+	w.WriteHeader(http.StatusOK)
+	w.Write(configXML)
+}
+
+// handleDeleteBucketLifecycle handles DELETE /{bucket}?lifecycle
+func (h *Handler) handleDeleteBucketLifecycle(w http.ResponseWriter, r *http.Request, bucket string) {
+	if err := h.store.DeleteBucketLifecycle(r.Context(), bucket); err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // writeError writes an S3 error response.
 func (h *Handler) writeError(w http.ResponseWriter, err error) {
 	type Error struct {
@@ -563,11 +783,19 @@ func (h *Handler) writeError(w http.ResponseWriter, err error) {
 		slog.Error("internal error", "error", err)
 		pe = types.ErrInternalError
 	} else if pe.Cause != nil {
-		// Log the underlying cause for ProxyErrors
-		slog.Error("request error", "code", pe.Code, "error", pe.Cause)
+		// Log the underlying cause for ProxyErrors with internal code
+		if pe.Internal != "" {
+			slog.Error("request error", "code", pe.Code, "internal", pe.Internal, "cause", pe.Cause)
+		} else {
+			slog.Error("request error", "code", pe.Code, "cause", pe.Cause)
+		}
 	} else if pe.HTTPStatus >= 500 {
-		// Log server errors
-		slog.Error("server error", "code", pe.Code, "message", pe.Message)
+		// Log server errors with internal code
+		if pe.Internal != "" {
+			slog.Error("server error", "code", pe.Code, "internal", pe.Internal, "message", pe.Message)
+		} else {
+			slog.Error("server error", "code", pe.Code, "message", pe.Message)
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/xml")

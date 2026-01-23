@@ -37,6 +37,19 @@ encryption:
   # If your keyset is encrypted with a KEK, specify the KEK file here
   # keyset_kek_file: "/etc/s3lockbox/keyset-kek.json"
 
+  # Additional Authenticated Data (AAD) - ADVANCED SECURITY OPTION
+  # When enabled, encrypts content with bucket+key as AAD, binding
+  # encrypted data to its storage path for additional integrity protection.
+  #
+  # WARNING: Enabling this option has significant implications:
+  # - CopyObject will be automatically disabled
+  # - Existing data encrypted without AAD cannot be decrypted
+  # - Moving/renaming objects requires re-encryption (download + upload)
+  #
+  # Default: disabled
+  # aad:
+  #   enabled: false
+
 # =============================================================================
 # S3 Backend Settings
 # =============================================================================
@@ -203,6 +216,84 @@ audit:
 
   # File path for audit log (only used if output: file)
   # file_path: "/var/log/s3lockbox/audit.log"
+
+# =============================================================================
+# Feature Toggles (Optional)
+# =============================================================================
+
+# Enable or disable specific S3 API features
+
+features:
+  # S3 CopyObject support (x-amz-copy-source header)
+  # Allows server-side copy without re-downloading/uploading
+  # Default: enabled
+  copy_object:
+    enabled: true
+
+  # Conditional requests (If-Match, If-None-Match headers)
+  # Enables ETag-based cache validation
+  # Default: enabled
+  conditional_requests:
+    enabled: true
+
+  # S3 Lifecycle API (PUT/GET/DELETE ?lifecycle)
+  # Allows configuring lifecycle rules through the proxy
+  # Prefixes in rules are automatically encrypted/decrypted
+  # Default: disabled
+  #
+  # Usage:
+  #   1. Use the CLI to encrypt prefixes for manual S3 configuration:
+  #      s3lockbox encrypt-prefix "tmp/"
+  #   2. Or enable this API to manage lifecycle through the proxy:
+  #      aws s3api put-bucket-lifecycle-configuration --bucket test --endpoint-url http://localhost:9000 ...
+  lifecycle:
+    enabled: false
+
+# =============================================================================
+# TLS Settings (Optional)
+# =============================================================================
+
+# Native TLS termination (alternative to reverse proxy)
+
+# server:
+#   tls:
+#     # Enable native TLS termination
+#     # Default: false
+#     enabled: false
+#
+#     # Path to TLS certificate file (PEM format)
+#     cert_file: "/etc/s3lockbox/tls.crt"
+#
+#     # Path to TLS private key file (PEM format)
+#     key_file: "/etc/s3lockbox/tls.key"
+#
+#     # Optional: Path to CA file for mTLS client verification
+#     # client_ca_file: "/etc/s3lockbox/client-ca.crt"
+#
+#     # Minimum TLS version: "1.2" or "1.3"
+#     # Default: "1.2"
+#     min_version: "1.2"
+
+# =============================================================================
+# Authentication Settings (Optional)
+# =============================================================================
+
+# AWS Signature V4 verification for incoming requests
+# When enabled, all S3 API requests must be signed with valid credentials
+
+# auth:
+#   sigv4:
+#     # Enable AWS Signature V4 verification
+#     # Default: false
+#     enabled: false
+#
+#     # List of valid credentials (access key / secret key pairs)
+#     # These are for clients connecting TO the proxy, not backend credentials
+#     credentials:
+#       - access_key: "AKIAPROXYUSER1"
+#         secret_key: "your-secret-key-for-user-1"
+#       - access_key: "AKIAPROXYUSER2"
+#         secret_key: "your-secret-key-for-user-2"
 
 # =============================================================================
 # Backend Connection Settings (Optional)

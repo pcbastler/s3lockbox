@@ -82,14 +82,27 @@ var keysetRotateCmd = &cobra.Command{
 	Use:   "rotate",
 	Short: "Rotate the primary key",
 	Long: `Adds a new key to the keyset and sets it as the primary key.
-Existing keys remain enabled for decryption of older data.`,
+Existing keys remain enabled for decryption of older data.
+
+Use --keep-old to limit the number of old keys that remain enabled.
+Keys beyond the limit will be disabled (but not deleted) and can
+no longer decrypt data encrypted with them.
+
+Example:
+  # Rotate and keep all old keys enabled (default)
+  s3lockbox keyset rotate -k keyset.json
+
+  # Rotate and keep only 2 old keys enabled
+  s3lockbox keyset rotate -k keyset.json --keep-old 2`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		keysetPath, _ := cmd.Flags().GetString("keyset")
 		if keysetPath == "" {
 			return fmt.Errorf("keyset path is required")
 		}
 
-		if err := crypto.RotateKeyset(keysetPath); err != nil {
+		keepOld, _ := cmd.Flags().GetInt("keep-old")
+
+		if err := crypto.RotateKeysetWithOptions(keysetPath, keepOld); err != nil {
 			return fmt.Errorf("rotate keyset: %w", err)
 		}
 
@@ -103,8 +116,19 @@ Existing keys remain enabled for decryption of older data.`,
 			return nil // Rotation succeeded, just can't show info
 		}
 
+		keys := km.KeysetInfo()
+		enabledCount := 0
+		disabledCount := 0
+		for _, k := range keys {
+			if k.Status == "ENABLED" {
+				enabledCount++
+			} else {
+				disabledCount++
+			}
+		}
+
 		fmt.Printf("New primary key ID: %d\n", km.PrimaryKeyID())
-		fmt.Printf("Total keys: %d\n", len(km.KeysetInfo()))
+		fmt.Printf("Total keys: %d (enabled: %d, disabled: %d)\n", len(keys), enabledCount, disabledCount)
 
 		return nil
 	},
@@ -153,6 +177,7 @@ func init() {
 	// keyset rotate
 	keysetCmd.AddCommand(keysetRotateCmd)
 	keysetRotateCmd.Flags().StringP("keyset", "k", "", "Path to keyset file (required)")
+	keysetRotateCmd.Flags().Int("keep-old", -1, "Number of old keys to keep enabled (-1 = keep all)")
 	keysetRotateCmd.MarkFlagRequired("keyset")
 
 	// keyset add-key

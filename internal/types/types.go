@@ -67,12 +67,32 @@ type CompletedPart struct {
 	ETag       string
 }
 
+// Internal error codes for debugging (Format: PROXY-ERR-XXX)
+const (
+	ErrCodeBackendConnection   = "PROXY-ERR-001" // Backend connection failed
+	ErrCodePathEncryption      = "PROXY-ERR-002" // Path encryption failed
+	ErrCodeContentDecryption   = "PROXY-ERR-003" // Content decryption failed
+	ErrCodeMultipartCorruption = "PROXY-ERR-004" // Multipart state corruption
+	ErrCodeRangeCalculation    = "PROXY-ERR-005" // Range calculation error
+	ErrCodePresignVerification = "PROXY-ERR-006" // Presign verification failed
+	ErrCodeSignatureInvalid    = "PROXY-ERR-007" // AWS Signature invalid
+	ErrCodeMetadataDecryption  = "PROXY-ERR-008" // Metadata decryption failed
+	ErrCodeKeyNotFound         = "PROXY-ERR-009" // Encryption key not found
+	ErrCodeAADMismatch         = "PROXY-ERR-010" // AAD verification failed
+	ErrCodePathDecryption      = "PROXY-ERR-011" // Path decryption failed
+	ErrCodeContentEncryption   = "PROXY-ERR-012" // Content encryption failed
+	ErrCodeMetadataEncryption  = "PROXY-ERR-013" // Metadata encryption failed
+	ErrCodeInvalidCopySource   = "PROXY-ERR-014" // Invalid copy source header
+	ErrCodeLifecycleConfig     = "PROXY-ERR-015" // Lifecycle configuration error
+)
+
 // ProxyError represents an S3-compatible error response.
 type ProxyError struct {
-	Code       string
-	Message    string
-	HTTPStatus int
-	Cause      error
+	Code       string // S3 error code (e.g., "NoSuchKey")
+	Message    string // Human-readable message
+	HTTPStatus int    // HTTP status code
+	Internal   string // Internal error code for debugging (e.g., "PROXY-ERR-001")
+	Cause      error  // Underlying error
 }
 
 func (e *ProxyError) Error() string {
@@ -84,6 +104,11 @@ func (e *ProxyError) Error() string {
 
 func (e *ProxyError) Unwrap() error {
 	return e.Cause
+}
+
+// InternalCode returns the internal error code, or empty string if not set.
+func (e *ProxyError) InternalCode() string {
+	return e.Internal
 }
 
 // Predefined errors
@@ -112,6 +137,7 @@ var (
 		Code:       "KeyTooLongError",
 		Message:    "The specified key is too long",
 		HTTPStatus: 400,
+		Internal:   ErrCodePathEncryption,
 	}
 	ErrInternalError = &ProxyError{
 		Code:       "InternalError",
@@ -122,30 +148,73 @@ var (
 		Code:       "InvalidRange",
 		Message:    "The requested range is not satisfiable",
 		HTTPStatus: 416,
+		Internal:   ErrCodeRangeCalculation,
 	}
 	ErrPresignExpired = &ProxyError{
 		Code:       "AccessDenied",
 		Message:    "Request has expired",
 		HTTPStatus: 403,
+		Internal:   ErrCodePresignVerification,
 	}
 	ErrPresignInvalid = &ProxyError{
 		Code:       "SignatureDoesNotMatch",
 		Message:    "The request signature does not match",
 		HTTPStatus: 403,
+		Internal:   ErrCodePresignVerification,
 	}
 	ErrEntityTooSmall = &ProxyError{
 		Code:       "EntityTooSmall",
 		Message:    "Your proposed upload is smaller than the minimum allowed size",
 		HTTPStatus: 400,
 	}
+	// New errors for extended features
+	ErrPreconditionFailed = &ProxyError{
+		Code:       "PreconditionFailed",
+		Message:    "At least one of the preconditions you specified did not hold",
+		HTTPStatus: 412,
+	}
+	ErrNotImplemented = &ProxyError{
+		Code:       "NotImplemented",
+		Message:    "The requested functionality is not implemented",
+		HTTPStatus: 501,
+	}
+	ErrNotModified = &ProxyError{
+		Code:       "NotModified",
+		Message:    "The resource has not been modified",
+		HTTPStatus: 304,
+	}
+	ErrSignatureDoesNotMatch = &ProxyError{
+		Code:       "SignatureDoesNotMatch",
+		Message:    "The request signature we calculated does not match the signature you provided",
+		HTTPStatus: 403,
+		Internal:   ErrCodeSignatureInvalid,
+	}
+	ErrInvalidCopySource = &ProxyError{
+		Code:       "InvalidArgument",
+		Message:    "Copy source must be in the format /bucket/key",
+		HTTPStatus: 400,
+		Internal:   ErrCodeInvalidCopySource,
+	}
 )
 
-// NewProxyError creates a new ProxyError with a cause.
+// NewProxyError creates a new ProxyError with a cause, preserving the internal code.
 func NewProxyError(base *ProxyError, cause error) *ProxyError {
 	return &ProxyError{
 		Code:       base.Code,
 		Message:    base.Message,
 		HTTPStatus: base.HTTPStatus,
+		Internal:   base.Internal,
+		Cause:      cause,
+	}
+}
+
+// NewProxyErrorWithInternal creates a new ProxyError with a cause and internal code.
+func NewProxyErrorWithInternal(base *ProxyError, internal string, cause error) *ProxyError {
+	return &ProxyError{
+		Code:       base.Code,
+		Message:    base.Message,
+		HTTPStatus: base.HTTPStatus,
+		Internal:   internal,
 		Cause:      cause,
 	}
 }

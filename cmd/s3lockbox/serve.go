@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -82,6 +85,24 @@ The server requires a configuration file specifying:
 
 		slog.Info("crypto initialized", "primary_key_id", km.PrimaryKeyID(), "segment_size", km.SegmentSize())
 
+		// Log feature states
+		slog.Info("features",
+			"copy_object", cfg.Features.CopyObjectEnabled(),
+			"conditional_requests", cfg.Features.ConditionalRequestsEnabled(),
+			"lifecycle_api", cfg.Features.LifecycleEnabled(),
+		)
+
+		// AAD warning
+		if cfg.Encryption.AAD.Enabled {
+			slog.Warn("AAD encryption enabled - CopyObject is disabled, existing data may be incompatible")
+			slog.Warn("AAD mode binds encrypted content to object paths for additional security")
+		}
+
+		// SigV4 authentication
+		if cfg.Auth.SigV4.Enabled {
+			slog.Info("AWS Signature V4 verification enabled", "credentials_count", len(cfg.Auth.SigV4.Credentials))
+		}
+
 		// Create encryption orchestrator
 		encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
 
@@ -104,7 +125,7 @@ The server requires a configuration file specifying:
 		}
 
 		// Create HTTP handler
-		handler := proxy.NewHandler(store, mpManager, presign)
+		handler := proxy.NewHandler(store, mpManager, presign, cfg)
 
 		// Setup audit logger if enabled
 		auditLogger, err := logging.SetupAuditLogger(&cfg.Audit)
@@ -131,12 +152,29 @@ The server requires a configuration file specifying:
 			IdleTimeout:  60 * time.Second,
 		}
 
+		// Configure TLS if enabled
+		if cfg.Server.TLS.Enabled {
+			tlsConfig, err := buildTLSConfig(&cfg.Server.TLS)
+			if err != nil {
+				return err
+			}
+			server.TLSConfig = tlsConfig
+		}
+
 		// Start server in goroutine
 		go func() {
-			slog.Info("server listening", "address", cfg.Listen)
-			if err := server.ListenAndServe(); err != http.ErrServerClosed {
-				slog.Error("server error", "error", err)
-				os.Exit(1)
+			if cfg.Server.TLS.Enabled {
+				slog.Info("server listening with TLS", "address", cfg.Listen, "min_version", cfg.Server.TLS.MinVersion)
+				if err := server.ListenAndServeTLS(cfg.Server.TLS.CertFile, cfg.Server.TLS.KeyFile); err != http.ErrServerClosed {
+					slog.Error("server error", "error", err)
+					os.Exit(1)
+				}
+			} else {
+				slog.Info("server listening", "address", cfg.Listen)
+				if err := server.ListenAndServe(); err != http.ErrServerClosed {
+					slog.Error("server error", "error", err)
+					os.Exit(1)
+				}
 			}
 		}()
 
@@ -147,14 +185,19 @@ The server requires a configuration file specifying:
 
 		slog.Info("shutting down server")
 
+		// Stop accepting new connections on keep-alive
+		server.SetKeepAlivesEnabled(false)
+
 		// Stop the multipart upload cleanup goroutine
 		mpManager.Stop()
 
-		// Graceful shutdown with timeout
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		// Graceful shutdown with longer timeout (30s) for active uploads
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		if err := server.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("graceful shutdown timeout, forcing close", "error", err)
+			server.Close()
 			km.Clear()
 			return err
 		}
@@ -180,6 +223,43 @@ func (n *noopPresignService) Validate(r *http.Request) (bucket, key, method stri
 
 func (n *noopPresignService) IsPresigned(r *http.Request) bool {
 	return false
+}
+
+// buildTLSConfig creates a TLS configuration from the config settings.
+func buildTLSConfig(tlsCfg *config.TLSConfig) (*tls.Config, error) {
+	// Determine minimum TLS version
+	var minVersion uint16
+	switch tlsCfg.MinVersion {
+	case "1.3":
+		minVersion = tls.VersionTLS13
+	case "1.2", "":
+		minVersion = tls.VersionTLS12
+	default:
+		return nil, fmt.Errorf("server.tls.min_version: must be '1.2' or '1.3'")
+	}
+
+	tlsConfig := &tls.Config{
+		MinVersion: minVersion,
+	}
+
+	// Configure mTLS if client CA is specified
+	if tlsCfg.ClientCAFile != "" {
+		caCert, err := os.ReadFile(tlsCfg.ClientCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("server.tls.client_ca_file: %w", err)
+		}
+
+		caCertPool := x509.NewCertPool()
+		if !caCertPool.AppendCertsFromPEM(caCert) {
+			return nil, fmt.Errorf("server.tls.client_ca_file: failed to parse CA certificate")
+		}
+
+		tlsConfig.ClientCAs = caCertPool
+		tlsConfig.ClientAuth = tls.RequireAndVerifyClientCert
+		slog.Info("mTLS enabled", "client_ca", tlsCfg.ClientCAFile)
+	}
+
+	return tlsConfig, nil
 }
 
 func init() {

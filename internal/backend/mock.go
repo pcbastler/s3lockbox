@@ -368,3 +368,66 @@ func (m *MockS3Backend) GetRawObject(bucket, key string) ([]byte, bool) {
 	}
 	return obj.data, true
 }
+
+// CopyObject copies an object within the mock backend.
+func (m *MockS3Backend) CopyObject(ctx context.Context, srcBucket, srcKey, dstBucket, dstKey string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.buckets[srcBucket] == nil {
+		return types.ErrNoSuchBucket
+	}
+	if m.buckets[dstBucket] == nil {
+		return types.ErrNoSuchBucket
+	}
+
+	srcObj, ok := m.buckets[srcBucket][srcKey]
+	if !ok {
+		return types.ErrNoSuchKey
+	}
+
+	// Create a copy of the object
+	m.buckets[dstBucket][dstKey] = &mockObject{
+		data:        append([]byte(nil), srcObj.data...),
+		contentType: srcObj.contentType,
+		metadata:    srcObj.metadata,
+		lastMod:     time.Now(),
+	}
+
+	return nil
+}
+
+// PutBucketLifecycle stores lifecycle configuration (mock implementation).
+func (m *MockS3Backend) PutBucketLifecycle(ctx context.Context, bucket string, config []byte) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return types.ErrNoSuchBucket
+	}
+	// Mock: just validate bucket exists, don't actually store lifecycle
+	return nil
+}
+
+// GetBucketLifecycle retrieves lifecycle configuration (mock implementation).
+func (m *MockS3Backend) GetBucketLifecycle(ctx context.Context, bucket string) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, types.ErrNoSuchBucket
+	}
+	// Mock: return empty lifecycle configuration
+	return []byte(`<LifecycleConfiguration></LifecycleConfiguration>`), nil
+}
+
+// DeleteBucketLifecycle removes lifecycle configuration (mock implementation).
+func (m *MockS3Backend) DeleteBucketLifecycle(ctx context.Context, bucket string) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return types.ErrNoSuchBucket
+	}
+	return nil
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/tink-crypto/tink-go/v2/aead"
 	"github.com/tink-crypto/tink-go/v2/insecurecleartextkeyset"
 	"github.com/tink-crypto/tink-go/v2/keyset"
+	tinkpb "github.com/tink-crypto/tink-go/v2/proto/tink_go_proto"
 	"github.com/tink-crypto/tink-go/v2/streamingaead"
 	"github.com/tink-crypto/tink-go/v2/tink"
 	"golang.org/x/crypto/hkdf"
@@ -366,7 +367,95 @@ func AddKeyToKeyset(keysetPath string, setPrimary bool) error {
 
 // RotateKeyset adds a new primary key to the keyset.
 func RotateKeyset(keysetPath string) error {
-	return AddKeyToKeyset(keysetPath, true)
+	return RotateKeysetWithOptions(keysetPath, -1)
+}
+
+// RotateKeysetWithOptions adds a new primary key and optionally disables old keys.
+// keepOld specifies how many old keys to keep enabled (-1 = keep all).
+func RotateKeysetWithOptions(keysetPath string, keepOld int) error {
+	// Load existing keyset
+	handle, err := loadKeyset(keysetPath, "")
+	if err != nil {
+		return fmt.Errorf("load keyset: %w", err)
+	}
+
+	// Add new key
+	manager := keyset.NewManagerFromHandle(handle)
+	keyID, err := manager.Add(streamingaead.AES256GCMHKDF4KBKeyTemplate())
+	if err != nil {
+		return fmt.Errorf("add key: %w", err)
+	}
+
+	// Get old primary before setting new one
+	oldPrimaryID := handle.KeysetInfo().PrimaryKeyId
+
+	// Set new key as primary
+	if err := manager.SetPrimary(keyID); err != nil {
+		return fmt.Errorf("set primary: %w", err)
+	}
+
+	// Disable old keys if keepOld is specified
+	if keepOld >= 0 {
+		info := handle.KeysetInfo()
+		enabledKeys := []uint32{}
+
+		// Collect enabled keys (excluding the new primary)
+		for _, k := range info.KeyInfo {
+			if k.Status == tinkpb.KeyStatusType_ENABLED && k.KeyId != keyID {
+				enabledKeys = append(enabledKeys, k.KeyId)
+			}
+		}
+
+		// Sort by key ID (older keys typically have lower IDs)
+		// Keep the most recent ones (highest IDs)
+		if len(enabledKeys) > keepOld {
+			// Simple approach: keep the most recent keys by ID
+			// Note: This assumes newer keys have higher IDs which is typical
+			toDisable := len(enabledKeys) - keepOld
+			for i := 0; i < toDisable; i++ {
+				// Disable oldest keys first (lowest IDs)
+				minID := enabledKeys[0]
+				minIdx := 0
+				for j, id := range enabledKeys {
+					if id < minID && id != oldPrimaryID {
+						minID = id
+						minIdx = j
+					}
+				}
+
+				if err := manager.Disable(minID); err != nil {
+					return fmt.Errorf("disable key %d: %w", minID, err)
+				}
+
+				// Remove from slice
+				enabledKeys = append(enabledKeys[:minIdx], enabledKeys[minIdx+1:]...)
+			}
+		}
+	}
+
+	// Get updated handle
+	newHandle, err := manager.Handle()
+	if err != nil {
+		return fmt.Errorf("get handle: %w", err)
+	}
+
+	// Write back to file
+	f, err := os.Create(keysetPath)
+	if err != nil {
+		return fmt.Errorf("create keyset file: %w", err)
+	}
+	defer f.Close()
+
+	buf := new(bytes.Buffer)
+	if err := insecurecleartextkeyset.Write(newHandle, keyset.NewJSONWriter(buf)); err != nil {
+		return fmt.Errorf("serialize keyset: %w", err)
+	}
+
+	if _, err := f.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("write keyset: %w", err)
+	}
+
+	return nil
 }
 
 // GenerateKeysetFromPassword creates a deterministic keyset from a password.

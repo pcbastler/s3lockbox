@@ -108,7 +108,7 @@ func main() {
 	}
 
 	// Create HTTP handler
-	handler := proxy.NewHandler(store, mpManager, presign)
+	handler := proxy.NewHandler(store, mpManager, presign, cfg)
 
 	// Create server
 	server := &http.Server{
@@ -135,13 +135,16 @@ func main() {
 
 	slog.Info("shutting down server")
 
-	// Graceful shutdown with timeout
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Stop accepting new connections on keep-alive
+	server.SetKeepAlivesEnabled(false)
+
+	// Graceful shutdown with longer timeout (30s) for active uploads
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		slog.Error("server shutdown error", "error", err)
-		os.Exit(1)
+		slog.Warn("graceful shutdown timeout, forcing close", "error", err)
+		server.Close()
 	}
 
 	slog.Info("server stopped")

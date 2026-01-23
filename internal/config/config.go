@@ -24,6 +24,8 @@ type Config struct {
 	Metrics    MetricsConfig    `yaml:"metrics"`
 	RateLimit  RateLimitConfig  `yaml:"rate_limit"`
 	Audit      AuditConfig      `yaml:"audit"`
+	Features   FeaturesConfig   `yaml:"features"`
+	Auth       AuthConfig       `yaml:"auth"`
 }
 
 // LoggingConfig holds logging settings.
@@ -34,8 +36,9 @@ type LoggingConfig struct {
 
 // ServerConfig holds server settings.
 type ServerConfig struct {
-	TrustedProxies []string `yaml:"trusted_proxies"` // CIDR ranges for trusted proxies
-	MaxRequestBody string   `yaml:"max_request_body"` // e.g., "5GB"
+	TrustedProxies []string  `yaml:"trusted_proxies"`  // CIDR ranges for trusted proxies
+	MaxRequestBody string    `yaml:"max_request_body"` // e.g., "5GB"
+	TLS            TLSConfig `yaml:"tls"`              // Native TLS termination
 }
 
 // MetricsConfig holds Prometheus metrics settings.
@@ -58,11 +61,80 @@ type AuditConfig struct {
 	FilePath string `yaml:"file_path"` // only used if output: file
 }
 
+// FeaturesConfig holds feature toggle settings.
+type FeaturesConfig struct {
+	CopyObject          FeatureToggle `yaml:"copy_object"`          // S3 CopyObject support (default: enabled)
+	ConditionalRequests FeatureToggle `yaml:"conditional_requests"` // If-Match, If-None-Match (default: enabled)
+	Lifecycle           FeatureToggle `yaml:"lifecycle"`            // S3 Lifecycle API (default: disabled)
+}
+
+// FeatureToggle represents a simple on/off feature switch.
+// Uses *bool to distinguish between "not set" (nil = use default) and "explicitly set to false".
+type FeatureToggle struct {
+	Enabled *bool `yaml:"enabled"`
+}
+
+// IsEnabled returns whether the feature is enabled.
+// If not explicitly set, returns the provided default value.
+func (f *FeatureToggle) IsEnabled(defaultValue bool) bool {
+	if f.Enabled == nil {
+		return defaultValue
+	}
+	return *f.Enabled
+}
+
+// CopyObjectEnabled returns whether CopyObject support is enabled (default: true).
+func (f *FeaturesConfig) CopyObjectEnabled() bool {
+	return f.CopyObject.IsEnabled(true)
+}
+
+// ConditionalRequestsEnabled returns whether Conditional Requests are enabled (default: true).
+func (f *FeaturesConfig) ConditionalRequestsEnabled() bool {
+	return f.ConditionalRequests.IsEnabled(true)
+}
+
+// LifecycleEnabled returns whether Lifecycle API is enabled (default: false).
+func (f *FeaturesConfig) LifecycleEnabled() bool {
+	return f.Lifecycle.IsEnabled(false)
+}
+
+// AuthConfig holds authentication settings.
+type AuthConfig struct {
+	SigV4 SigV4Config `yaml:"sigv4"` // AWS Signature V4 verification
+}
+
+// SigV4Config holds AWS Signature V4 verification settings.
+type SigV4Config struct {
+	Enabled     bool              `yaml:"enabled"` // default: false
+	Credentials []SigV4Credential `yaml:"credentials"`
+}
+
+// SigV4Credential represents an AWS access key pair for signature verification.
+type SigV4Credential struct {
+	AccessKey string `yaml:"access_key"`
+	SecretKey string `yaml:"secret_key"`
+}
+
+// TLSConfig holds TLS settings for native TLS termination.
+type TLSConfig struct {
+	Enabled      bool   `yaml:"enabled"`        // default: false
+	CertFile     string `yaml:"cert_file"`      // Path to TLS certificate
+	KeyFile      string `yaml:"key_file"`       // Path to TLS private key
+	ClientCAFile string `yaml:"client_ca_file"` // Optional: CA for mTLS client verification
+	MinVersion   string `yaml:"min_version"`    // "1.2" or "1.3" (default: "1.2")
+}
+
+// AADConfig holds Additional Authenticated Data settings.
+type AADConfig struct {
+	Enabled bool `yaml:"enabled"` // default: false - WARNING: breaks CopyObject and existing data!
+}
+
 // EncryptionConfig holds encryption-related settings.
 type EncryptionConfig struct {
 	// Tink keyset configuration
-	KeysetFile    string `yaml:"keyset_file"`     // Path to Tink keyset JSON file (required)
-	KeysetKEKFile string `yaml:"keyset_kek_file"` // Optional: KEK file to decrypt keyset
+	KeysetFile    string    `yaml:"keyset_file"`     // Path to Tink keyset JSON file (required)
+	KeysetKEKFile string    `yaml:"keyset_kek_file"` // Optional: KEK file to decrypt keyset
+	AAD           AADConfig `yaml:"aad"`             // Additional Authenticated Data (default: disabled)
 }
 
 // BackendConfig holds S3 backend connection settings.
@@ -209,6 +281,16 @@ func (c *Config) setDefaults() {
 	if c.Backend.Connection.IdleConnTimeout == 0 {
 		c.Backend.Connection.IdleConnTimeout = 90
 	}
+
+	// TLS defaults
+	if c.Server.TLS.MinVersion == "" {
+		c.Server.TLS.MinVersion = "1.2"
+	}
+
+	// Note: Feature defaults are handled via IsEnabled() method with default parameter
+	// CopyObject: default enabled
+	// ConditionalRequests: default enabled
+	// Lifecycle: default disabled
 }
 
 // Validate checks configuration for completeness and correctness.
