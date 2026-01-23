@@ -100,6 +100,25 @@ presign:
   max_expiry: 86400
 
 # =============================================================================
+# Multipart Upload Settings (Optional)
+# =============================================================================
+
+# Controls automatic cleanup of incomplete multipart uploads.
+# Abandoned uploads (client crash, connection loss) waste memory and S3 storage.
+
+multipart:
+  # Time in seconds before an inactive multipart upload is considered expired
+  # and eligible for automatic cleanup.
+  # Default: 86400 (24 hours)
+  # Set to 0 to disable TTL-based cleanup (not recommended)
+  ttl: 86400
+
+  # How often to check for expired uploads, in seconds.
+  # Default: 3600 (1 hour)
+  # Lower values = more responsive cleanup but slightly more CPU usage
+  cleanup_interval: 3600
+
+# =============================================================================
 # Example Configurations for Different Providers
 # =============================================================================
 

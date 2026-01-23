@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"sync"
+	"time"
 
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/crypto"
@@ -33,10 +34,17 @@ type Operations struct {
 	// Upload tracking for encrypted keys and metadata
 	uploadsMu sync.RWMutex
 	uploads   map[string]*uploadInfo // uploadID -> upload info
+
+	// TTL cleanup for incomplete multipart uploads
+	uploadTTL     time.Duration
+	cleanupTicker *time.Ticker
+	cleanupStop   chan struct{}
+	cleanupDone   chan struct{}
 }
 
 type uploadInfo struct {
 	encKey           string
+	bucket           string            // Bucket name for cleanup
 	metadata         map[string]string
 	pendingPlain     []byte            // Partial chunk from last completed part
 	pendingEncrypted []byte            // Encrypted data < minPartSize waiting to be uploaded
@@ -45,6 +53,8 @@ type uploadInfo struct {
 	waitingParts     map[int]*partData // Parts waiting for predecessor
 	realParts        map[int]string    // Part number -> real S3 ETag (only for actually uploaded parts)
 	headerWritten    bool              // Whether the 4-byte header has been written to S3
+	createdAt        time.Time         // Upload creation time
+	lastAccessedAt   time.Time         // Last activity time
 }
 
 type partData struct {
@@ -80,6 +90,167 @@ func NewOperationsWithMinPartSize(
 		minPartSize:   minPartSize,
 		uploads:       make(map[string]*uploadInfo),
 	}
+}
+
+// NewOperationsWithTTL creates the operations handler with TTL-based cleanup for multipart uploads.
+// The uploadTTL specifies how long an inactive upload can remain before being cleaned up.
+// The cleanupInterval specifies how often to check for expired uploads.
+// Set uploadTTL to 0 to disable TTL cleanup.
+func NewOperationsWithTTL(
+	backend backend.S3Backend,
+	pathCrypto crypto.PathEncryptor,
+	contentCrypto crypto.ContentEncryptor,
+	metaCrypto crypto.MetadataEncryptor,
+	minPartSize int,
+	uploadTTL time.Duration,
+	cleanupInterval time.Duration,
+) *Operations {
+	ops := &Operations{
+		backend:       backend,
+		pathCrypto:    pathCrypto,
+		contentCrypto: contentCrypto,
+		metaCrypto:    metaCrypto,
+		rangeCalc:     crypto.NewRangeCalculator(contentCrypto.ChunkSize()),
+		minPartSize:   minPartSize,
+		uploads:       make(map[string]*uploadInfo),
+		uploadTTL:     uploadTTL,
+	}
+
+	if uploadTTL > 0 && cleanupInterval > 0 {
+		ops.startCleanupGoroutine(cleanupInterval)
+	}
+
+	return ops
+}
+
+// startCleanupGoroutine starts the background cleanup ticker.
+func (o *Operations) startCleanupGoroutine(interval time.Duration) {
+	o.cleanupTicker = time.NewTicker(interval)
+	o.cleanupStop = make(chan struct{})
+	o.cleanupDone = make(chan struct{})
+
+	go o.cleanupLoop()
+}
+
+// cleanupLoop runs the periodic cleanup of expired uploads.
+func (o *Operations) cleanupLoop() {
+	defer close(o.cleanupDone)
+
+	for {
+		select {
+		case <-o.cleanupTicker.C:
+			o.cleanupExpiredUploads()
+		case <-o.cleanupStop:
+			o.cleanupTicker.Stop()
+			return
+		}
+	}
+}
+
+// cleanupExpiredUploads finds and aborts expired multipart uploads.
+func (o *Operations) cleanupExpiredUploads() {
+	now := time.Now()
+	var toCleanup []struct {
+		uploadID string
+		bucket   string
+		encKey   string
+	}
+
+	// First pass: identify expired uploads (read lock)
+	o.uploadsMu.RLock()
+	for uploadID, info := range o.uploads {
+		if now.Sub(info.lastAccessedAt) > o.uploadTTL {
+			toCleanup = append(toCleanup, struct {
+				uploadID string
+				bucket   string
+				encKey   string
+			}{uploadID, info.bucket, info.encKey})
+		}
+	}
+	o.uploadsMu.RUnlock()
+
+	if len(toCleanup) == 0 {
+		return
+	}
+
+	log.Printf("[CLEANUP] Found %d expired multipart uploads", len(toCleanup))
+
+	// Second pass: cleanup each expired upload
+	for _, item := range toCleanup {
+		// Remove from map first (write lock, brief)
+		o.uploadsMu.Lock()
+		info, ok := o.uploads[item.uploadID]
+		if ok {
+			// Double-check it's still expired (could have been accessed)
+			if now.Sub(info.lastAccessedAt) > o.uploadTTL {
+				delete(o.uploads, item.uploadID)
+			} else {
+				o.uploadsMu.Unlock()
+				continue // Upload was accessed, skip
+			}
+		}
+		o.uploadsMu.Unlock()
+
+		if !ok {
+			continue // Already removed
+		}
+
+		// Abort on S3 backend (outside of lock)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := o.backend.AbortMultipartUpload(ctx, item.bucket, item.encKey, item.uploadID)
+		cancel()
+
+		if err != nil {
+			log.Printf("[CLEANUP] Failed to abort upload %s: %v", item.uploadID, err)
+		} else {
+			log.Printf("[CLEANUP] Aborted expired upload %s (bucket=%s)", item.uploadID, item.bucket)
+		}
+	}
+}
+
+// Stop gracefully stops the cleanup goroutine.
+// Should be called during server shutdown.
+// Safe to call multiple times.
+func (o *Operations) Stop() {
+	if o.cleanupStop == nil {
+		return
+	}
+	close(o.cleanupStop)
+	<-o.cleanupDone // Wait for cleanup goroutine to exit
+	o.cleanupStop = nil
+	o.cleanupDone = nil
+}
+
+// StopWithCleanup stops the cleanup goroutine and aborts all pending uploads.
+// Use this for a full cleanup on shutdown.
+func (o *Operations) StopWithCleanup(ctx context.Context) {
+	o.Stop()
+
+	// Cleanup all remaining uploads
+	o.uploadsMu.Lock()
+	uploads := make(map[string]*uploadInfo)
+	for k, v := range o.uploads {
+		uploads[k] = v
+	}
+	o.uploads = make(map[string]*uploadInfo)
+	o.uploadsMu.Unlock()
+
+	for uploadID, info := range uploads {
+		err := o.backend.AbortMultipartUpload(ctx, info.bucket, info.encKey, uploadID)
+		if err != nil {
+			log.Printf("[SHUTDOWN] Failed to abort upload %s: %v", uploadID, err)
+		} else {
+			log.Printf("[SHUTDOWN] Aborted pending upload %s", uploadID)
+		}
+	}
+}
+
+// PendingUploadCount returns the number of active multipart uploads.
+// Useful for monitoring and testing.
+func (o *Operations) PendingUploadCount() int {
+	o.uploadsMu.RLock()
+	defer o.uploadsMu.RUnlock()
+	return len(o.uploads)
 }
 
 // PutObject encrypts and stores an object using streaming.
@@ -379,11 +550,15 @@ func (o *Operations) CreateMultipartUpload(ctx context.Context, bucket, key, con
 
 	// Track the encrypted key and metadata for this upload
 	o.uploadsMu.Lock()
+	now := time.Now()
 	o.uploads[uploadID] = &uploadInfo{
-		encKey:       encKey,
-		metadata:     s3Metadata,
-		waitingParts: make(map[int]*partData),
-		realParts:    make(map[int]string),
+		encKey:         encKey,
+		bucket:         bucket,
+		metadata:       s3Metadata,
+		waitingParts:   make(map[int]*partData),
+		realParts:      make(map[int]string),
+		createdAt:      now,
+		lastAccessedAt: now,
 	}
 	o.uploadsMu.Unlock()
 
@@ -404,13 +579,20 @@ func (o *Operations) UploadPart(ctx context.Context, bucket, key, uploadID strin
 		if err != nil {
 			return "", err
 		}
+		now := time.Now()
 		info = &uploadInfo{
-			encKey:       encKey,
-			waitingParts: make(map[int]*partData),
-			realParts:    make(map[int]string),
+			encKey:         encKey,
+			bucket:         bucket,
+			waitingParts:   make(map[int]*partData),
+			realParts:      make(map[int]string),
+			createdAt:      now,
+			lastAccessedAt: now,
 		}
 		o.uploadsMu.Lock()
 		o.uploads[uploadID] = info
+	} else {
+		// Update last access time
+		info.lastAccessedAt = time.Now()
 	}
 	o.uploadsMu.Unlock()
 
