@@ -1,0 +1,88 @@
+package backend
+
+import (
+	"context"
+	"io"
+
+	"s3lockbox/internal/types"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+)
+
+// CreateMultipartUpload initiates a multipart upload.
+func (b *s3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, contentType string, metadata map[string]string) (string, error) {
+	input := &s3.CreateMultipartUploadInput{
+		Bucket: aws.String(bucket),
+		Key:    aws.String(key),
+	}
+
+	if contentType != "" {
+		input.ContentType = aws.String(contentType)
+	}
+	if len(metadata) > 0 {
+		input.Metadata = metadata
+	}
+
+	output, err := b.client.CreateMultipartUpload(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	return aws.ToString(output.UploadId), nil
+}
+
+// UploadPart uploads a part of a multipart upload.
+func (b *s3Backend) UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error) {
+	input := &s3.UploadPartInput{
+		Bucket:     aws.String(bucket),
+		Key:        aws.String(key),
+		UploadId:   aws.String(uploadID),
+		PartNumber: aws.Int32(int32(partNum)),
+		Body:       body,
+	}
+
+	if size > 0 {
+		input.ContentLength = aws.Int64(size)
+	}
+
+	output, err := b.client.UploadPart(ctx, input)
+	if err != nil {
+		return "", err
+	}
+
+	return aws.ToString(output.ETag), nil
+}
+
+// CompleteMultipartUpload finalizes a multipart upload.
+func (b *s3Backend) CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error {
+	s3Parts := make([]s3types.CompletedPart, len(parts))
+	for i, p := range parts {
+		s3Parts[i] = s3types.CompletedPart{
+			PartNumber: aws.Int32(int32(p.PartNumber)),
+			ETag:       aws.String(p.ETag),
+		}
+	}
+
+	_, err := b.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket:   aws.String(bucket),
+		Key:      aws.String(key),
+		UploadId: aws.String(uploadID),
+		MultipartUpload: &s3types.CompletedMultipartUpload{
+			Parts: s3Parts,
+		},
+	})
+
+	return err
+}
+
+// AbortMultipartUpload cancels a multipart upload.
+func (b *s3Backend) AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error {
+	_, err := b.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{
+		Bucket:   aws.String(bucket),
+		Key:      aws.String(key),
+		UploadId: aws.String(uploadID),
+	})
+	return err
+}
