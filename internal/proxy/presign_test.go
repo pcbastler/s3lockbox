@@ -13,7 +13,7 @@ func newTestPresignService() PresignService {
 	for i := range secret {
 		secret[i] = byte(i)
 	}
-	return NewPresignService(secret, "https://proxy.example.local", 86400)
+	return NewPresignService(secret, "https://proxy.example.local", 86400, false)
 }
 
 func TestPresignGenerate(t *testing.T) {
@@ -32,7 +32,7 @@ func TestPresignGenerate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.bucket+tt.key, func(t *testing.T) {
-			urlStr, err := svc.Generate(tt.bucket, tt.key, tt.method, tt.expiresIn)
+			urlStr, err := svc.Generate(tt.bucket, tt.key, tt.method, tt.expiresIn, "")
 			if err != nil {
 				t.Fatalf("generate error: %v", err)
 			}
@@ -63,7 +63,7 @@ func TestPresignValidate(t *testing.T) {
 	svc := newTestPresignService()
 
 	// Generate a valid URL
-	urlStr, _ := svc.Generate("mybucket", "/file.txt", "GET", 3600)
+	urlStr, _ := svc.Generate("mybucket", "/file.txt", "GET", 3600, "")
 	parsed, _ := url.Parse(urlStr)
 
 	req := &http.Request{
@@ -115,7 +115,7 @@ func TestPresignValidateInvalidToken(t *testing.T) {
 	svc := newTestPresignService()
 
 	// Generate URL then tamper with token
-	urlStr, _ := svc.Generate("mybucket", "/file.txt", "GET", 3600)
+	urlStr, _ := svc.Generate("mybucket", "/file.txt", "GET", 3600, "")
 	urlStr = strings.Replace(urlStr, paramToken+"=", paramToken+"=tampered", 1)
 
 	parsed, _ := url.Parse(urlStr)

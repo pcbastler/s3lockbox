@@ -5,7 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
+	"sort"
 	"time"
 
 	"s3lockbox/internal/backend"
@@ -85,7 +86,7 @@ func (m *Manager) Create(ctx context.Context, bucket, key, contentType string) (
 	state := NewUploadState(uploadID, encKey, bucket, s3Metadata, m.encryptor.ChunkSize(), m.config.MinPartSize)
 	m.registry.Create(state)
 
-	log.Printf("[CREATE-MULTIPART] bucket=%s key=%q uploadID=%s", bucket, key, uploadID)
+	slog.Info("multipart upload created", "bucket", bucket, "key", key, "upload_id", uploadID)
 
 	return uploadID, nil
 }
@@ -110,14 +111,14 @@ func (m *Manager) UploadPart(ctx context.Context, bucket, key, uploadID string, 
 		return "", fmt.Errorf("read part data: %w", err)
 	}
 
-	log.Printf("[UPLOAD-PART] bucket=%s uploadID=%s part=%d size=%d", bucket, uploadID, partNum, len(allPlain))
+	slog.Info("upload part received", "bucket", bucket, "upload_id", uploadID, "part", partNum, "size", len(allPlain))
 
 	// Generate client-facing ETag
 	clientETag := state.Buffer.GenerateClientETag(allPlain)
 
 	// Check if this part can be processed immediately
 	if !state.Buffer.AddPart(partNum, allPlain) {
-		log.Printf("[UPLOAD-PART] part %d buffered (waiting for part %d)", partNum, state.Buffer.LastCompletePart()+1)
+		slog.Debug("part buffered", "part", partNum, "waiting_for", state.Buffer.LastCompletePart()+1)
 		return clientETag, nil
 	}
 
@@ -151,7 +152,7 @@ func (m *Manager) processParts(ctx context.Context, state *UploadState, partNum 
 			return "", fmt.Errorf("upload S3 part %d: %w", state.NextS3PartNum, err)
 		}
 		state.RealParts[state.NextS3PartNum] = etag
-		log.Printf("[UPLOAD-PART] uploaded S3 part %d with %d bytes", state.NextS3PartNum, len(dataToUpload))
+		slog.Debug("S3 part uploaded", "part", state.NextS3PartNum, "size", len(dataToUpload))
 	}
 
 	return clientETag, nil
@@ -203,7 +204,7 @@ func (m *Manager) Complete(ctx context.Context, bucket, key, uploadID string, pa
 
 		if len(finalData) > 0 {
 			state.NextS3PartNum++
-			log.Printf("[COMPLETE-MULTIPART] uploading final S3 part %d with %d bytes", state.NextS3PartNum, len(finalData))
+			slog.Debug("uploading final S3 part", "part", state.NextS3PartNum, "size", len(finalData))
 
 			etag, err := m.backend.UploadPart(ctx, bucket, encKey, uploadID, state.NextS3PartNum,
 				bytes.NewReader(finalData), int64(len(finalData)))
@@ -221,7 +222,7 @@ func (m *Manager) Complete(ctx context.Context, bucket, key, uploadID string, pa
 	// Sort parts by part number
 	sortParts(realParts)
 
-	log.Printf("[COMPLETE-MULTIPART] completing with %d real parts (client sent %d)", len(realParts), len(parts))
+	slog.Info("multipart upload completing", "real_parts", len(realParts), "client_parts", len(parts))
 
 	return m.backend.CompleteMultipartUpload(ctx, bucket, encKey, uploadID, realParts)
 }
@@ -241,7 +242,7 @@ func (m *Manager) Abort(ctx context.Context, bucket, key, uploadID string) error
 		}
 	}
 
-	log.Printf("[ABORT-MULTIPART] bucket=%s uploadID=%s", bucket, uploadID)
+	slog.Info("multipart upload aborted", "bucket", bucket, "upload_id", uploadID)
 
 	return m.backend.AbortMultipartUpload(ctx, bucket, encKey, uploadID)
 }
@@ -269,7 +270,7 @@ func (m *Manager) StopWithCleanup(ctx context.Context) {
 		for _, state := range states {
 			err := m.backend.AbortMultipartUpload(ctx, state.Bucket, state.EncKey, state.UploadID)
 			if err != nil {
-				log.Printf("[SHUTDOWN] Failed to abort upload %s: %v", state.UploadID, err)
+				slog.Error("failed to abort upload on shutdown", "upload_id", state.UploadID, "error", err)
 			}
 		}
 	}
@@ -277,11 +278,7 @@ func (m *Manager) StopWithCleanup(ctx context.Context) {
 
 // sortParts sorts parts by part number (S3 requires ascending order).
 func sortParts(parts []types.CompletedPart) {
-	for i := 0; i < len(parts)-1; i++ {
-		for j := i + 1; j < len(parts); j++ {
-			if parts[i].PartNumber > parts[j].PartNumber {
-				parts[i], parts[j] = parts[j], parts[i]
-			}
-		}
-	}
+	sort.Slice(parts, func(i, j int) bool {
+		return parts[i].PartNumber < parts[j].PartNumber
+	})
 }

@@ -5,7 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -97,7 +97,10 @@ func (h *Handler) handlePresignAPI(w http.ResponseWriter, r *http.Request) {
 		req.Method = "GET"
 	}
 
-	url, err := h.presign.Generate(req.Bucket, req.Key, req.Method, req.ExpiresIn)
+	// Get client IP for potential binding
+	clientIP := ExtractClientIP(r)
+
+	url, err := h.presign.Generate(req.Bucket, req.Key, req.Method, req.ExpiresIn, clientIP)
 	if err != nil {
 		h.writeError(w, types.NewProxyError(types.ErrInternalError, err))
 		return
@@ -232,7 +235,7 @@ func (h *Handler) doGetObject(w http.ResponseWriter, r *http.Request, bucket, ke
 	}
 
 	if _, err := io.Copy(w, body); err != nil {
-		log.Printf("[ERROR] streaming GET %s/%s: %v", bucket, key, err)
+		slog.Error("streaming GET failed", "bucket", bucket, "key", key, "error", err)
 	}
 }
 
@@ -267,7 +270,7 @@ func (h *Handler) handleRangeRequest(w http.ResponseWriter, r *http.Request, buc
 	w.WriteHeader(http.StatusPartialContent)
 
 	if _, err := io.Copy(w, body); err != nil {
-		log.Printf("[ERROR] streaming RANGE %s/%s: %v", bucket, key, err)
+		slog.Error("streaming RANGE failed", "bucket", bucket, "key", key, "error", err)
 	}
 }
 
@@ -557,14 +560,14 @@ func (h *Handler) writeError(w http.ResponseWriter, err error) {
 	pe, ok := err.(*types.ProxyError)
 	if !ok {
 		// Log non-ProxyError errors for debugging
-		log.Printf("[ERROR] Internal error: %v", err)
+		slog.Error("internal error", "error", err)
 		pe = types.ErrInternalError
 	} else if pe.Cause != nil {
 		// Log the underlying cause for ProxyErrors
-		log.Printf("[ERROR] %s: %v", pe.Code, pe.Cause)
+		slog.Error("request error", "code", pe.Code, "error", pe.Cause)
 	} else if pe.HTTPStatus >= 500 {
 		// Log server errors
-		log.Printf("[ERROR] %s: %s", pe.Code, pe.Message)
+		slog.Error("server error", "code", pe.Code, "message", pe.Message)
 	}
 
 	w.Header().Set("Content-Type", "application/xml")

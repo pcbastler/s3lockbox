@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/encryption"
@@ -36,7 +36,7 @@ func (s *Store) Put(ctx context.Context, bucket, key string, body io.Reader, siz
 		return err
 	}
 
-	log.Printf("[PUT] bucket=%s path=%q size=%d -> encrypted=%q", bucket, key, size, encKey)
+	slog.Info("PUT", "bucket", bucket, "path", key, "size", size, "encrypted_path", encKey)
 
 	// Build and encrypt metadata
 	s3Metadata := s.buildEncryptedMetadata(contentType, size)
@@ -77,7 +77,7 @@ func (s *Store) Get(ctx context.Context, bucket, key string) (io.ReadCloser, *ty
 		meta.Size = plaintextSize
 	}
 
-	log.Printf("[GET] bucket=%s path=%q size=%d -> encrypted=%q", bucket, key, plaintextSize, encKey)
+	slog.Info("GET", "bucket", bucket, "path", key, "size", plaintextSize, "encrypted_path", encKey)
 
 	// Create decrypting reader
 	decReader := s.encryptor.DecryptReader(body)
@@ -93,8 +93,7 @@ func (s *Store) GetRange(ctx context.Context, bucket, key string, start, end int
 		return nil, 0, err
 	}
 
-	log.Printf("[GET-RANGE] bucket=%s path=%q range=%d-%d (%d bytes) -> encrypted=%q",
-		bucket, key, start, end, end-start+1, encKey)
+	slog.Info("GET-RANGE", "bucket", bucket, "path", key, "start", start, "end", end, "length", end-start+1, "encrypted_path", encKey)
 
 	// Calculate which chunks we need
 	cr := s.encryptor.CalculateChunks(start, end)
@@ -124,7 +123,7 @@ func (s *Store) GetRaw(ctx context.Context, bucket, key string) (io.ReadCloser, 
 		return nil, nil, err
 	}
 
-	log.Printf("[GET-RAW] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
+	slog.Info("GET-RAW", "bucket", bucket, "path", key, "encrypted_path", encKey)
 
 	return s.backend.GetObject(ctx, bucket, encKey)
 }
@@ -136,7 +135,7 @@ func (s *Store) Delete(ctx context.Context, bucket, key string) error {
 		return err
 	}
 
-	log.Printf("[DELETE] bucket=%s path=%q -> encrypted=%q", bucket, key, encKey)
+	slog.Info("DELETE", "bucket", bucket, "path", key, "encrypted_path", encKey)
 
 	return s.backend.DeleteObject(ctx, bucket, encKey)
 }
@@ -181,7 +180,7 @@ func (s *Store) List(ctx context.Context, bucket, prefix, delimiter string, maxK
 		}
 	}
 
-	log.Printf("[LIST] bucket=%s prefix=%q -> encrypted_prefix=%q", bucket, prefix, encPrefix)
+	slog.Info("LIST", "bucket", bucket, "prefix", prefix, "encrypted_prefix", encPrefix)
 
 	// List encrypted objects
 	result, err := s.backend.ListObjects(ctx, bucket, encPrefix, delimiter, maxKeys, token)

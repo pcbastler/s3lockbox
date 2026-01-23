@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"flag"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,55 +32,61 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		log.Printf("S3 Lockbox commit=%s built=%s", commit, buildTime)
+		slog.Info("S3 Lockbox", "commit", commit, "built", buildTime)
 		return
 	}
 
 	// Load configuration
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		log.Fatalf("Failed to load config: %v", err)
+		slog.Error("failed to load config", "error", err)
+		os.Exit(1)
 	}
 
-	log.Printf("Starting S3 Lockbox (commit=%s)", commit)
-	log.Printf("Listen: %s", cfg.Listen)
-	log.Printf("Backend: %s", cfg.Backend.Endpoint)
+	slog.Info("starting S3 Lockbox", "commit", commit)
+	slog.Info("configuration", "listen", cfg.Listen, "backend", cfg.Backend.Endpoint)
 
 	ctx := context.Background()
 
 	// Create S3 backend
 	s3Backend, err := backend.NewS3Backend(ctx, &cfg.Backend)
 	if err != nil {
-		log.Fatalf("Failed to create S3 backend: %v", err)
+		slog.Error("failed to create S3 backend", "error", err)
+		os.Exit(1)
 	}
 
 	// Create crypto components using Tink keyset
-	log.Printf("Using Tink keyset: %s", cfg.Encryption.KeysetFile)
+	slog.Info("using Tink keyset", "path", cfg.Encryption.KeysetFile)
 
 	km, err := crypto.NewKeyManager(crypto.KeyManagerConfig{
 		KeysetPath: cfg.Encryption.KeysetFile,
 		KEKPath:    cfg.Encryption.KeysetKEKFile,
 	})
 	if err != nil {
-		log.Fatalf("Failed to create key manager: %v", err)
+		slog.Error("failed to create key manager", "error", err)
+		os.Exit(1)
 	}
+	defer km.Clear() // Clear sensitive key material on exit
 
 	pathCrypto, err := crypto.NewPathEncryptor(km.PathKey())
 	if err != nil {
-		log.Fatalf("Failed to create path encryptor: %v", err)
+		slog.Error("failed to create path encryptor", "error", err)
+		os.Exit(1)
 	}
 
 	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
 	if err != nil {
-		log.Fatalf("Failed to create content encryptor: %v", err)
+		slog.Error("failed to create content encryptor", "error", err)
+		os.Exit(1)
 	}
 
 	metaCrypto, err := crypto.NewMetadataEncryptor(km.MetadataKey())
 	if err != nil {
-		log.Fatalf("Failed to create metadata encryptor: %v", err)
+		slog.Error("failed to create metadata encryptor", "error", err)
+		os.Exit(1)
 	}
 
-	log.Printf("Primary key ID: %d, Segment size: %d bytes", km.PrimaryKeyID(), km.SegmentSize())
+	slog.Info("crypto initialized", "primary_key_id", km.PrimaryKeyID(), "segment_size", km.SegmentSize())
 
 	// Create encryption orchestrator
 	encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
@@ -94,8 +100,8 @@ func main() {
 	// Create presign service (optional)
 	var presign proxy.PresignService
 	if len(cfg.Presign.Secret) > 0 {
-		presign = proxy.NewPresignService(cfg.Presign.Secret, cfg.PublicURL, cfg.Presign.MaxExpiry)
-		log.Printf("Presigned URLs enabled (max expiry: %ds)", cfg.Presign.MaxExpiry)
+		presign = proxy.NewPresignService(cfg.Presign.Secret, cfg.PublicURL, cfg.Presign.MaxExpiry, cfg.Presign.BindIP)
+		slog.Info("presigned URLs enabled", "max_expiry_seconds", cfg.Presign.MaxExpiry, "bind_ip", cfg.Presign.BindIP)
 	} else {
 		// Create a no-op presign service
 		presign = &noopPresignService{}
@@ -115,9 +121,10 @@ func main() {
 
 	// Start server in goroutine
 	go func() {
-		log.Printf("Server listening on %s", cfg.Listen)
+		slog.Info("server listening", "address", cfg.Listen)
 		if err := server.ListenAndServe(); err != http.ErrServerClosed {
-			log.Fatalf("Server error: %v", err)
+			slog.Error("server error", "error", err)
+			os.Exit(1)
 		}
 	}()
 
@@ -126,23 +133,24 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	log.Println("Shutting down server...")
+	slog.Info("shutting down server")
 
 	// Graceful shutdown with timeout
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	if err := server.Shutdown(shutdownCtx); err != nil {
-		log.Fatalf("Server shutdown error: %v", err)
+		slog.Error("server shutdown error", "error", err)
+		os.Exit(1)
 	}
 
-	log.Println("Server stopped")
+	slog.Info("server stopped")
 }
 
 // noopPresignService is a no-op implementation when presigning is disabled.
 type noopPresignService struct{}
 
-func (n *noopPresignService) Generate(bucket, key, method string, expiresIn int) (string, error) {
+func (n *noopPresignService) Generate(bucket, key, method string, expiresIn int, clientIP string) (string, error) {
 	return "", nil
 }
 

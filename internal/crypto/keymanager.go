@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 
 	"github.com/tink-crypto/tink-go/v2/aead"
@@ -182,6 +183,8 @@ func loadKeyset(keysetPath, kekPath string) (*keyset.Handle, error) {
 	}
 
 	// Load cleartext keyset
+	slog.Warn("loading cleartext keyset - consider using encrypted keyset with KEK for production",
+		"path", keysetPath)
 	return insecurecleartextkeyset.Read(reader)
 }
 

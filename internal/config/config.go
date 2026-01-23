@@ -41,6 +41,7 @@ type BackendConfig struct {
 type PresignConfig struct {
 	SecretFile string `yaml:"secret_file"`
 	MaxExpiry  int    `yaml:"max_expiry"` // seconds
+	BindIP     bool   `yaml:"bind_ip"`    // Bind presigned URLs to client IP
 	Secret     []byte `yaml:"-"`          // Loaded at runtime
 }
 
