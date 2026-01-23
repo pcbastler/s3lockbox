@@ -27,6 +27,7 @@ type S3Backend interface {
 
 	// Bucket operations
 	HeadBucket(ctx context.Context, bucket string) error
+	ListBuckets(ctx context.Context) ([]string, error)
 
 	// Listing
 	ListObjects(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error)
@@ -178,6 +179,22 @@ func (b *s3Backend) HeadBucket(ctx context.Context, bucket string) error {
 		Bucket: aws.String(bucket),
 	})
 	return err
+}
+
+// ListBuckets returns a list of all bucket names.
+func (b *s3Backend) ListBuckets(ctx context.Context) ([]string, error) {
+	output, err := b.client.ListBuckets(ctx, &s3.ListBucketsInput{})
+	if err != nil {
+		return nil, err
+	}
+
+	var buckets []string
+	for _, bucket := range output.Buckets {
+		if bucket.Name != nil {
+			buckets = append(buckets, *bucket.Name)
+		}
+	}
+	return buckets, nil
 }
 
 // ListObjects lists objects in a bucket with optional prefix filtering.
