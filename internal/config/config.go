@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -17,6 +19,43 @@ type Config struct {
 	Backend    BackendConfig    `yaml:"backend"`
 	Presign    PresignConfig    `yaml:"presign"`
 	Multipart  MultipartConfig  `yaml:"multipart"`
+	Logging    LoggingConfig    `yaml:"logging"`
+	Server     ServerConfig     `yaml:"server"`
+	Metrics    MetricsConfig    `yaml:"metrics"`
+	RateLimit  RateLimitConfig  `yaml:"rate_limit"`
+	Audit      AuditConfig      `yaml:"audit"`
+}
+
+// LoggingConfig holds logging settings.
+type LoggingConfig struct {
+	Level  string `yaml:"level"`  // debug, info, warn, error (default: info)
+	Format string `yaml:"format"` // text, json (default: text)
+}
+
+// ServerConfig holds server settings.
+type ServerConfig struct {
+	TrustedProxies []string `yaml:"trusted_proxies"` // CIDR ranges for trusted proxies
+	MaxRequestBody string   `yaml:"max_request_body"` // e.g., "5GB"
+}
+
+// MetricsConfig holds Prometheus metrics settings.
+type MetricsConfig struct {
+	Enabled bool   `yaml:"enabled"` // default: false
+	Path    string `yaml:"path"`    // default: /_metrics
+}
+
+// RateLimitConfig holds rate limiting settings.
+type RateLimitConfig struct {
+	Enabled           bool    `yaml:"enabled"`             // default: false
+	RequestsPerSecond float64 `yaml:"requests_per_second"` // default: 100
+	Burst             int     `yaml:"burst"`               // default: 200
+}
+
+// AuditConfig holds audit logging settings.
+type AuditConfig struct {
+	Enabled  bool   `yaml:"enabled"`   // default: false
+	Output   string `yaml:"output"`    // "log" (default) or "file"
+	FilePath string `yaml:"file_path"` // only used if output: file
 }
 
 // EncryptionConfig holds encryption-related settings.
@@ -28,13 +67,30 @@ type EncryptionConfig struct {
 
 // BackendConfig holds S3 backend connection settings.
 type BackendConfig struct {
-	Endpoint     string `yaml:"endpoint"`
-	Region       string `yaml:"region"`
-	AccessKey    string `yaml:"access_key"`     // Direct credential (optional)
-	SecretKey    string `yaml:"secret_key"`     // Direct credential (optional)
-	AccessKeyEnv string `yaml:"access_key_env"` // Env var name to override access_key
-	SecretKeyEnv string `yaml:"secret_key_env"` // Env var name to override secret_key
-	Bucket       string `yaml:"bucket"`         // Optional default bucket
+	Endpoint     string           `yaml:"endpoint"`
+	Region       string           `yaml:"region"`
+	AccessKey    string           `yaml:"access_key"`     // Direct credential (optional)
+	SecretKey    string           `yaml:"secret_key"`     // Direct credential (optional)
+	AccessKeyEnv string           `yaml:"access_key_env"` // Env var name to override access_key
+	SecretKeyEnv string           `yaml:"secret_key_env"` // Env var name to override secret_key
+	Bucket       string           `yaml:"bucket"`         // Optional default bucket
+	Retry        RetryConfig      `yaml:"retry"`
+	Connection   ConnectionConfig `yaml:"connection"`
+}
+
+// RetryConfig holds retry settings for S3 operations.
+type RetryConfig struct {
+	Enabled    bool `yaml:"enabled"`       // default: false
+	MaxRetries int  `yaml:"max_retries"`   // default: 3
+	BaseDelay  int  `yaml:"base_delay_ms"` // milliseconds, default: 100
+	MaxDelay   int  `yaml:"max_delay_ms"`  // milliseconds, default: 5000
+}
+
+// ConnectionConfig holds HTTP connection pool settings.
+type ConnectionConfig struct {
+	MaxIdleConns        int `yaml:"max_idle_conns"`          // default: 100
+	MaxIdleConnsPerHost int `yaml:"max_idle_conns_per_host"` // default: 100
+	IdleConnTimeout     int `yaml:"idle_conn_timeout"`       // seconds, default: 90
 }
 
 // PresignConfig holds presigned URL settings.
@@ -105,6 +161,54 @@ func (c *Config) setDefaults() {
 	if c.Multipart.CleanupInterval == 0 {
 		c.Multipart.CleanupInterval = 3600 // 1 hour
 	}
+
+	// Logging defaults
+	if c.Logging.Level == "" {
+		c.Logging.Level = "info"
+	}
+	if c.Logging.Format == "" {
+		c.Logging.Format = "text"
+	}
+
+	// Metrics defaults
+	if c.Metrics.Path == "" {
+		c.Metrics.Path = "/_metrics"
+	}
+
+	// Rate limit defaults
+	if c.RateLimit.RequestsPerSecond == 0 {
+		c.RateLimit.RequestsPerSecond = 100
+	}
+	if c.RateLimit.Burst == 0 {
+		c.RateLimit.Burst = 200
+	}
+
+	// Audit defaults
+	if c.Audit.Output == "" {
+		c.Audit.Output = "log"
+	}
+
+	// Backend retry defaults
+	if c.Backend.Retry.MaxRetries == 0 {
+		c.Backend.Retry.MaxRetries = 3
+	}
+	if c.Backend.Retry.BaseDelay == 0 {
+		c.Backend.Retry.BaseDelay = 100
+	}
+	if c.Backend.Retry.MaxDelay == 0 {
+		c.Backend.Retry.MaxDelay = 5000
+	}
+
+	// Backend connection defaults
+	if c.Backend.Connection.MaxIdleConns == 0 {
+		c.Backend.Connection.MaxIdleConns = 100
+	}
+	if c.Backend.Connection.MaxIdleConnsPerHost == 0 {
+		c.Backend.Connection.MaxIdleConnsPerHost = 100
+	}
+	if c.Backend.Connection.IdleConnTimeout == 0 {
+		c.Backend.Connection.IdleConnTimeout = 90
+	}
 }
 
 // Validate checks configuration for completeness and correctness.
@@ -171,4 +275,55 @@ func (c *BackendConfig) GetSecretKey() string {
 		}
 	}
 	return c.SecretKey
+}
+
+// ParseSize parses a size string like "5GB", "100MB", "1024KB" into bytes.
+// Returns 0 if the string is empty or invalid.
+// Rejects negative values and values with internal spaces.
+func ParseSize(s string) (int64, error) {
+	if s == "" {
+		return 0, nil
+	}
+
+	s = strings.TrimSpace(strings.ToUpper(s))
+
+	// Reject values with internal spaces (e.g., "100 MB")
+	if strings.Contains(s, " ") {
+		return 0, fmt.Errorf("invalid size format (no spaces allowed): %s", s)
+	}
+
+	// Reject negative values
+	if strings.HasPrefix(s, "-") {
+		return 0, fmt.Errorf("invalid size (negative not allowed): %s", s)
+	}
+
+	// Check longer suffixes first to avoid "B" matching before "KB", "MB", etc.
+	suffixes := []struct {
+		suffix string
+		mult   int64
+	}{
+		{"TB", 1024 * 1024 * 1024 * 1024},
+		{"GB", 1024 * 1024 * 1024},
+		{"MB", 1024 * 1024},
+		{"KB", 1024},
+		{"B", 1},
+	}
+
+	for _, s2 := range suffixes {
+		if strings.HasSuffix(s, s2.suffix) {
+			numStr := strings.TrimSuffix(s, s2.suffix)
+			num, err := strconv.ParseInt(numStr, 10, 64)
+			if err != nil {
+				return 0, fmt.Errorf("invalid size number: %s", numStr)
+			}
+			return num * s2.mult, nil
+		}
+	}
+
+	// Try parsing as plain number (bytes)
+	num, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid size format: %s", s)
+	}
+	return num, nil
 }

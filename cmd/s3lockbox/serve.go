@@ -14,6 +14,7 @@ import (
 	"s3lockbox/internal/config"
 	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/encryption"
+	"s3lockbox/internal/logging"
 	"s3lockbox/internal/multipart"
 	"s3lockbox/internal/proxy"
 	"s3lockbox/internal/storage"
@@ -37,6 +38,9 @@ The server requires a configuration file specifying:
 		if err != nil {
 			return err
 		}
+
+		// Setup logging based on config
+		logging.Setup(&cfg.Logging)
 
 		slog.Info("starting S3 Lockbox", "version", version, "commit", commit)
 		slog.Info("configuration", "listen", cfg.Listen, "backend", cfg.Backend.Endpoint)
@@ -102,10 +106,26 @@ The server requires a configuration file specifying:
 		// Create HTTP handler
 		handler := proxy.NewHandler(store, mpManager, presign)
 
+		// Setup audit logger if enabled
+		auditLogger, err := logging.SetupAuditLogger(&cfg.Audit)
+		if err != nil {
+			return err
+		}
+		if auditLogger != nil {
+			slog.Info("audit logging enabled", "output", cfg.Audit.Output)
+		}
+
+		// Create router with all middleware
+		router := handler.RouterWithOptions(proxy.RouterOptions{
+			Config:      cfg,
+			Version:     version,
+			AuditLogger: auditLogger,
+		})
+
 		// Create server
 		server := &http.Server{
 			Addr:         cfg.Listen,
-			Handler:      handler.Router(),
+			Handler:      router,
 			ReadTimeout:  30 * time.Second,
 			WriteTimeout: 30 * time.Second,
 			IdleTimeout:  60 * time.Second,

@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"time"
 
 	"s3lockbox/internal/config"
 	"s3lockbox/internal/types"
@@ -40,7 +42,8 @@ type S3Backend interface {
 }
 
 type s3Backend struct {
-	client *s3.Client
+	client   *s3.Client
+	retryCfg RetryConfig
 }
 
 // NewS3Backend creates a new S3 backend from configuration.
@@ -52,10 +55,24 @@ func NewS3Backend(ctx context.Context, cfg *config.BackendConfig) (S3Backend, er
 		"",
 	)
 
-	// Load AWS config
+	// Create custom HTTP transport with connection pooling
+	transport := &http.Transport{
+		MaxIdleConns:        cfg.Connection.MaxIdleConns,
+		MaxIdleConnsPerHost: cfg.Connection.MaxIdleConnsPerHost,
+		IdleConnTimeout:     time.Duration(cfg.Connection.IdleConnTimeout) * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+
+	httpClient := &http.Client{
+		Transport: transport,
+		Timeout:   30 * time.Second,
+	}
+
+	// Load AWS config with custom HTTP client
 	awsCfg, err := awsconfig.LoadDefaultConfig(ctx,
 		awsconfig.WithRegion(cfg.Region),
 		awsconfig.WithCredentialsProvider(creds),
+		awsconfig.WithHTTPClient(httpClient),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("load aws config: %w", err)
@@ -69,7 +86,17 @@ func NewS3Backend(ctx context.Context, cfg *config.BackendConfig) (S3Backend, er
 		o.UsePathStyle = true // Use path-style for compatibility
 	})
 
-	return &s3Backend{client: client}, nil
+	// Build retry config
+	retryCfg := RetryConfig{
+		MaxRetries: 0, // disabled by default
+		BaseDelay:  time.Duration(cfg.Retry.BaseDelay) * time.Millisecond,
+		MaxDelay:   time.Duration(cfg.Retry.MaxDelay) * time.Millisecond,
+	}
+	if cfg.Retry.Enabled {
+		retryCfg.MaxRetries = cfg.Retry.MaxRetries
+	}
+
+	return &s3Backend{client: client, retryCfg: retryCfg}, nil
 }
 
 // PutObject uploads an object to S3.
@@ -139,115 +166,125 @@ func (b *s3Backend) GetObjectRange(ctx context.Context, bucket, key string, star
 
 // DeleteObject removes an object from S3.
 func (b *s3Backend) DeleteObject(ctx context.Context, bucket, key string) error {
-	_, err := b.client.DeleteObject(ctx, &s3.DeleteObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
+	return withRetryNoResult(ctx, b.retryCfg, func() error {
+		_, err := b.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+			Bucket: aws.String(bucket),
+			Key:    aws.String(key),
+		})
+		return err
 	})
-	return err
 }
 
 // HeadObject retrieves object metadata without the body.
 func (b *s3Backend) HeadObject(ctx context.Context, bucket, key string) (*types.ObjectMeta, error) {
-	output, err := b.client.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket: aws.String(bucket),
-		Key:    aws.String(key),
+	return withRetry(ctx, b.retryCfg, func() (*types.ObjectMeta, error) {
+		output, err := b.client.HeadObject(ctx, &s3.HeadObjectInput{
+			Bucket: aws.String(bucket),
+			Key:    aws.String(key),
+		})
+		if err != nil {
+			return nil, err
+		}
+
+		meta := &types.ObjectMeta{
+			Size: aws.ToInt64(output.ContentLength),
+			ETag: aws.ToString(output.ETag),
+		}
+		if output.ContentType != nil {
+			meta.ContentType = *output.ContentType
+		}
+		if output.LastModified != nil {
+			meta.LastModified = *output.LastModified
+		}
+		if len(output.Metadata) > 0 {
+			meta.Metadata = output.Metadata
+		}
+
+		return meta, nil
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	meta := &types.ObjectMeta{
-		Size: aws.ToInt64(output.ContentLength),
-		ETag: aws.ToString(output.ETag),
-	}
-	if output.ContentType != nil {
-		meta.ContentType = *output.ContentType
-	}
-	if output.LastModified != nil {
-		meta.LastModified = *output.LastModified
-	}
-	if len(output.Metadata) > 0 {
-		meta.Metadata = output.Metadata
-	}
-
-	return meta, nil
 }
 
 // HeadBucket checks if a bucket exists and is accessible.
 func (b *s3Backend) HeadBucket(ctx context.Context, bucket string) error {
-	_, err := b.client.HeadBucket(ctx, &s3.HeadBucketInput{
-		Bucket: aws.String(bucket),
+	return withRetryNoResult(ctx, b.retryCfg, func() error {
+		_, err := b.client.HeadBucket(ctx, &s3.HeadBucketInput{
+			Bucket: aws.String(bucket),
+		})
+		return err
 	})
-	return err
 }
 
 // ListBuckets returns a list of all bucket names.
 func (b *s3Backend) ListBuckets(ctx context.Context) ([]string, error) {
-	output, err := b.client.ListBuckets(ctx, &s3.ListBucketsInput{})
-	if err != nil {
-		return nil, err
-	}
-
-	var buckets []string
-	for _, bucket := range output.Buckets {
-		if bucket.Name != nil {
-			buckets = append(buckets, *bucket.Name)
+	return withRetry(ctx, b.retryCfg, func() ([]string, error) {
+		output, err := b.client.ListBuckets(ctx, &s3.ListBucketsInput{})
+		if err != nil {
+			return nil, err
 		}
-	}
-	return buckets, nil
+
+		var buckets []string
+		for _, bucket := range output.Buckets {
+			if bucket.Name != nil {
+				buckets = append(buckets, *bucket.Name)
+			}
+		}
+		return buckets, nil
+	})
 }
 
 // ListObjects lists objects in a bucket with optional prefix filtering.
 func (b *s3Backend) ListObjects(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error) {
-	input := &s3.ListObjectsV2Input{
-		Bucket: aws.String(bucket),
-	}
-
-	if prefix != "" {
-		input.Prefix = aws.String(prefix)
-	}
-	if delimiter != "" {
-		input.Delimiter = aws.String(delimiter)
-	}
-	if maxKeys > 0 {
-		input.MaxKeys = aws.Int32(int32(maxKeys))
-	}
-	if token != "" {
-		input.ContinuationToken = aws.String(token)
-	}
-
-	output, err := b.client.ListObjectsV2(ctx, input)
-	if err != nil {
-		return nil, err
-	}
-
-	result := &types.ListResult{
-		IsTruncated: aws.ToBool(output.IsTruncated),
-	}
-
-	if output.NextContinuationToken != nil {
-		result.NextToken = *output.NextContinuationToken
-	}
-
-	for _, obj := range output.Contents {
-		s3Obj := types.S3Object{
-			Key:  aws.ToString(obj.Key),
-			Size: aws.ToInt64(obj.Size),
-			ETag: aws.ToString(obj.ETag),
+	return withRetry(ctx, b.retryCfg, func() (*types.ListResult, error) {
+		input := &s3.ListObjectsV2Input{
+			Bucket: aws.String(bucket),
 		}
-		if obj.LastModified != nil {
-			s3Obj.LastModified = *obj.LastModified
-		}
-		result.Objects = append(result.Objects, s3Obj)
-	}
 
-	for _, p := range output.CommonPrefixes {
-		if p.Prefix != nil {
-			result.CommonPrefixes = append(result.CommonPrefixes, *p.Prefix)
+		if prefix != "" {
+			input.Prefix = aws.String(prefix)
 		}
-	}
+		if delimiter != "" {
+			input.Delimiter = aws.String(delimiter)
+		}
+		if maxKeys > 0 {
+			input.MaxKeys = aws.Int32(int32(maxKeys))
+		}
+		if token != "" {
+			input.ContinuationToken = aws.String(token)
+		}
 
-	return result, nil
+		output, err := b.client.ListObjectsV2(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+
+		result := &types.ListResult{
+			IsTruncated: aws.ToBool(output.IsTruncated),
+		}
+
+		if output.NextContinuationToken != nil {
+			result.NextToken = *output.NextContinuationToken
+		}
+
+		for _, obj := range output.Contents {
+			s3Obj := types.S3Object{
+				Key:  aws.ToString(obj.Key),
+				Size: aws.ToInt64(obj.Size),
+				ETag: aws.ToString(obj.ETag),
+			}
+			if obj.LastModified != nil {
+				s3Obj.LastModified = *obj.LastModified
+			}
+			result.Objects = append(result.Objects, s3Obj)
+		}
+
+		for _, p := range output.CommonPrefixes {
+			if p.Prefix != nil {
+				result.CommonPrefixes = append(result.CommonPrefixes, *p.Prefix)
+			}
+		}
+
+		return result, nil
+	})
 }
 
 // CreateMultipartUpload initiates a multipart upload.
