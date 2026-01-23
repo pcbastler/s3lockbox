@@ -242,6 +242,163 @@ func TestStore_EmptyContent(t *testing.T) {
 	}
 }
 
+func TestStore_LargeContent(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+
+	// Test data larger than a single Tink segment (4KB)
+	// 50KB = ~12 segments
+	plaintext := make([]byte, 50*1024)
+	for i := range plaintext {
+		plaintext[i] = byte(i % 256)
+	}
+
+	err := store.Put(ctx, testBucket, "large/file.bin", bytes.NewReader(plaintext), int64(len(plaintext)), "application/octet-stream")
+	if err != nil {
+		t.Fatalf("Put large failed: %v", err)
+	}
+
+	reader, meta, err := store.Get(ctx, testBucket, "large/file.bin")
+	if err != nil {
+		t.Fatalf("Get large failed: %v", err)
+	}
+	defer reader.Close()
+
+	got, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+
+	if !bytes.Equal(got, plaintext) {
+		t.Errorf("large content mismatch: got %d bytes, want %d bytes", len(got), len(plaintext))
+		// Find first difference
+		for i := 0; i < len(got) && i < len(plaintext); i++ {
+			if got[i] != plaintext[i] {
+				t.Errorf("first difference at byte %d: got %d, want %d", i, got[i], plaintext[i])
+				break
+			}
+		}
+	}
+
+	if meta.Size != int64(len(plaintext)) {
+		t.Errorf("size mismatch: got %d, want %d", meta.Size, len(plaintext))
+	}
+}
+
+func TestStore_ExactSegmentBoundary(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+
+	// Test data exactly at segment boundaries (4KB, 8KB, 12KB)
+	sizes := []int{4096, 8192, 12288}
+
+	for _, size := range sizes {
+		key := "boundary/" + string(rune('0'+size/4096)) + "segments.bin"
+		plaintext := make([]byte, size)
+		for i := range plaintext {
+			plaintext[i] = byte(i % 256)
+		}
+
+		err := store.Put(ctx, testBucket, key, bytes.NewReader(plaintext), int64(len(plaintext)), "")
+		if err != nil {
+			t.Fatalf("Put %d bytes failed: %v", size, err)
+		}
+
+		reader, _, err := store.Get(ctx, testBucket, key)
+		if err != nil {
+			t.Fatalf("Get %d bytes failed: %v", size, err)
+		}
+
+		got, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil {
+			t.Fatalf("ReadAll failed: %v", err)
+		}
+
+		if !bytes.Equal(got, plaintext) {
+			t.Errorf("content mismatch at %d bytes", size)
+		}
+	}
+}
+
+func TestStore_MultipleFiles(t *testing.T) {
+	store, _ := newTestStore(t)
+	ctx := context.Background()
+
+	// Upload multiple files with different sizes
+	files := map[string][]byte{
+		"multi/tiny.txt":   []byte("tiny"),
+		"multi/small.txt":  make([]byte, 1000),
+		"multi/medium.bin": make([]byte, 10000),
+		"multi/large.bin":  make([]byte, 50000),
+	}
+
+	// Fill with deterministic content
+	for key, data := range files {
+		for i := range data {
+			data[i] = byte(i % 256)
+		}
+		err := store.Put(ctx, testBucket, key, bytes.NewReader(data), int64(len(data)), "")
+		if err != nil {
+			t.Fatalf("Put %s failed: %v", key, err)
+		}
+	}
+
+	// Verify all files
+	for key, expected := range files {
+		reader, _, err := store.Get(ctx, testBucket, key)
+		if err != nil {
+			t.Fatalf("Get %s failed: %v", key, err)
+		}
+
+		got, err := io.ReadAll(reader)
+		reader.Close()
+		if err != nil {
+			t.Fatalf("ReadAll %s failed: %v", key, err)
+		}
+
+		if !bytes.Equal(got, expected) {
+			t.Errorf("%s: content mismatch", key)
+		}
+	}
+}
+
+func TestStore_PathEncryption(t *testing.T) {
+	store, mockBackend := newTestStore(t)
+	ctx := context.Background()
+
+	plainPath := "secret/path/file.txt"
+	content := []byte("test")
+
+	err := store.Put(ctx, testBucket, plainPath, bytes.NewReader(content), int64(len(content)), "")
+	if err != nil {
+		t.Fatalf("Put failed: %v", err)
+	}
+
+	// Get encrypted path
+	encPath, err := store.Encryptor().EncryptPath(plainPath)
+	if err != nil {
+		t.Fatalf("EncryptPath failed: %v", err)
+	}
+
+	// Path should be encrypted (not equal to plaintext)
+	if encPath == plainPath {
+		t.Error("path should be encrypted")
+	}
+
+	// Encrypted path should exist in backend
+	_, ok := mockBackend.GetRawObject(testBucket, encPath)
+	if !ok {
+		t.Error("encrypted path not found in backend")
+	}
+
+	// Original path should NOT exist in backend
+	_, ok = mockBackend.GetRawObject(testBucket, plainPath)
+	if ok {
+		t.Error("plaintext path should not exist in backend")
+	}
+}
+
 func newTestStore(t *testing.T) (*Store, *backend.MockS3Backend) {
 	t.Helper()
 
