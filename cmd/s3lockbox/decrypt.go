@@ -14,10 +14,16 @@ var decryptCmd = &cobra.Command{
 	Short: "Decrypt a file locally",
 	Long: `Decrypts a file encrypted with s3lockbox.
 
-Requires either a config file (-c) or direct keyset path (-k).
+This command decrypts files that were:
+  - Downloaded with 'get -u' (raw encrypted download)
+  - Encrypted locally with the 'encrypt' command
+  - Stored in s3lockbox internal format
 
-By default, decrypts files in the internal format (used by put/get commands).
-Use --format=tink for files encrypted with Tink Streaming AEAD directly.
+Typical workflow for offline decryption:
+  s3lockbox get -u mybucket/file.txt ./file.enc   # Download raw
+  s3lockbox decrypt -c config.yaml file.enc -     # Decrypt to stdout
+
+Requires either a config file (-c) or direct keyset path (-k).
 
 Input/output can be specified as positional arguments or flags.
 Positional arguments take precedence over flags.
@@ -27,7 +33,7 @@ Examples:
   s3lockbox -k keyset.json decrypt encrypted.bin decrypted.txt
   s3lockbox -c config.yaml decrypt encrypted.bin decrypted.txt
   s3lockbox -k keyset.json decrypt -i encrypted.bin -o decrypted.txt
-  s3lockbox -k keyset.json decrypt encrypted.bin output.txt --format=tink`,
+  s3lockbox -c config.yaml decrypt encrypted.bin -   # stdout`,
 	Args: cobra.MaximumNArgs(2),
 	RunE: runDecrypt,
 }
@@ -36,8 +42,6 @@ func runDecrypt(cmd *cobra.Command, args []string) error {
 	// Get input/output paths: positional args take precedence
 	inputPath, _ := cmd.Flags().GetString("input")
 	outputPath, _ := cmd.Flags().GetString("output")
-	format, _ := cmd.Flags().GetString("format")
-	aadStr, _ := cmd.Flags().GetString("aad")
 
 	if len(args) >= 1 {
 		inputPath = args[0]
@@ -74,43 +78,15 @@ func runDecrypt(cmd *cobra.Command, args []string) error {
 		output = f
 	}
 
-	switch format {
-	case "internal", "":
-		// Use internal format (same as put/get commands)
-		contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
-		if err != nil {
-			return fmt.Errorf("create content encryptor: %w", err)
-		}
+	// Use internal format (same as put/get commands)
+	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
+	if err != nil {
+		return fmt.Errorf("create content encryptor: %w", err)
+	}
 
-		reader := contentCrypto.DecryptReader(input)
-		if _, err := io.Copy(output, reader); err != nil {
-			return fmt.Errorf("decrypt: %w", err)
-		}
-
-	case "tink":
-		// Use Tink Streaming AEAD format
-		encryptor := crypto.NewTinkContentEncryptor(
-			km.StreamingAEAD(),
-			km.ContentKey(),
-			km.SegmentSize(),
-		)
-
-		var aad []byte
-		if aadStr != "" {
-			aad = []byte(aadStr)
-		}
-
-		reader, err := encryptor.NewDecryptingReader(input, aad)
-		if err != nil {
-			return fmt.Errorf("create decrypting reader: %w", err)
-		}
-
-		if _, err := io.Copy(output, reader); err != nil {
-			return fmt.Errorf("decrypt: %w", err)
-		}
-
-	default:
-		return fmt.Errorf("unknown format: %s (use 'internal' or 'tink')", format)
+	reader := contentCrypto.DecryptReader(input)
+	if _, err := io.Copy(output, reader); err != nil {
+		return fmt.Errorf("decrypt: %w", err)
 	}
 
 	if outputPath != "" && outputPath != "-" {
@@ -130,6 +106,4 @@ func init() {
 	decryptCmd.Flags().StringP("config", "c", "", "Path to configuration file")
 	decryptCmd.Flags().StringP("input", "i", "", "Input file (default: stdin)")
 	decryptCmd.Flags().StringP("output", "o", "", "Output file (default: stdout)")
-	decryptCmd.Flags().StringP("format", "f", "internal", "Encryption format: 'internal' (default, used by put/get) or 'tink'")
-	decryptCmd.Flags().String("aad", "", "Associated data (only for tink format)")
 }

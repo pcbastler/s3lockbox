@@ -267,8 +267,28 @@ s3lockbox keyset add-key --keyset keyset.json    # Add non-primary key
 
 ### Local Encryption/Decryption
 
-Encrypt and decrypt files locally without the proxy server:
+Encrypt and decrypt files locally without the proxy server. Uses the same internal format as put/get commands, so files are fully compatible.
 
+**Typical workflow - offline decryption of S3 data:**
+```bash
+# Download raw encrypted file from S3
+s3lockbox get -u -c config.yaml mybucket/secret.txt ./secret.enc
+
+# Decrypt locally (on a different machine, offline, etc.)
+s3lockbox decrypt -c config.yaml secret.enc secret.txt
+s3lockbox decrypt -c config.yaml secret.enc -          # to stdout
+```
+
+**Local encryption for manual upload:**
+```bash
+# Encrypt locally
+s3lockbox encrypt -c config.yaml plaintext.txt encrypted.bin
+
+# Upload raw to S3 (readable via proxy)
+aws s3 cp encrypted.bin s3://mybucket/path/file.txt
+```
+
+**General usage:**
 ```bash
 # Using config file (reads keyset path from config)
 s3lockbox encrypt -c config.yaml input.txt output.enc
@@ -281,10 +301,6 @@ s3lockbox decrypt -k keyset.json output.enc decrypted.txt
 # Streaming (stdin/stdout)
 cat file.txt | s3lockbox encrypt -k keyset.json > encrypted.bin
 s3lockbox decrypt -k keyset.json < encrypted.bin
-
-# Multi-format output for decrypt
-s3lockbox decrypt -c config.yaml input.enc -        # stdout
-s3lockbox decrypt -c config.yaml input.enc ./dir/   # auto-name in directory
 ```
 
 ### Direct S3 Operations

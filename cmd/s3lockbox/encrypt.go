@@ -12,7 +12,16 @@ import (
 var encryptCmd = &cobra.Command{
 	Use:   "encrypt [input] [output]",
 	Short: "Encrypt a file locally",
-	Long: `Encrypts a file using Tink Streaming AEAD.
+	Long: `Encrypts a file using the same internal format as put/get commands.
+
+This allows you to:
+  - Encrypt files locally for manual upload to S3
+  - Create encrypted archives compatible with s3lockbox storage
+  - Decrypt files later with the 'decrypt' command
+
+Files encrypted with this command can be:
+  - Decrypted with: s3lockbox decrypt
+  - Uploaded raw to S3 and read via the proxy
 
 Requires either a config file (-c) or direct keyset path (-k).
 
@@ -33,7 +42,6 @@ func runEncrypt(cmd *cobra.Command, args []string) error {
 	// Get input/output paths: positional args take precedence
 	inputPath, _ := cmd.Flags().GetString("input")
 	outputPath, _ := cmd.Flags().GetString("output")
-	aadStr, _ := cmd.Flags().GetString("aad")
 
 	if len(args) >= 1 {
 		inputPath = args[0]
@@ -70,31 +78,17 @@ func runEncrypt(cmd *cobra.Command, args []string) error {
 		output = f
 	}
 
-	// Create encryptor
-	encryptor := crypto.NewTinkContentEncryptor(
-		km.StreamingAEAD(),
-		km.ContentKey(),
-		km.SegmentSize(),
-	)
-
-	// Get associated data
-	var aad []byte
-	if aadStr != "" {
-		aad = []byte(aadStr)
-	}
-
-	// Encrypt
-	writer, err := encryptor.NewEncryptingWriter(output, aad)
+	// Create content encryptor (internal format, same as put/get commands)
+	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
 	if err != nil {
-		return fmt.Errorf("create encrypting writer: %w", err)
+		return fmt.Errorf("create content encryptor: %w", err)
 	}
 
-	if _, err := io.Copy(writer, input); err != nil {
+	// Encrypt using streaming reader
+	encryptingReader := contentCrypto.EncryptReader(input)
+
+	if _, err := io.Copy(output, encryptingReader); err != nil {
 		return fmt.Errorf("encrypt: %w", err)
-	}
-
-	if err := writer.Close(); err != nil {
-		return fmt.Errorf("finalize encryption: %w", err)
 	}
 
 	if outputPath != "" && outputPath != "-" {
@@ -114,5 +108,4 @@ func init() {
 	encryptCmd.Flags().StringP("config", "c", "", "Path to configuration file")
 	encryptCmd.Flags().StringP("input", "i", "", "Input file (default: stdin)")
 	encryptCmd.Flags().StringP("output", "o", "", "Output file (default: stdout)")
-	encryptCmd.Flags().String("aad", "", "Associated data (authenticated but not encrypted)")
 }
