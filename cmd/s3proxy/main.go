@@ -14,7 +14,10 @@ import (
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/config"
 	"s3lockbox/internal/crypto"
+	"s3lockbox/internal/encryption"
+	"s3lockbox/internal/multipart"
 	"s3lockbox/internal/proxy"
+	"s3lockbox/internal/storage"
 )
 
 // Version information set via ldflags at build time
@@ -79,8 +82,14 @@ func main() {
 
 	log.Printf("Primary key ID: %d, Segment size: %d bytes", km.PrimaryKeyID(), km.SegmentSize())
 
-	// Create operations layer
-	ops := proxy.NewOperations(s3Backend, pathCrypto, contentCrypto, metaCrypto)
+	// Create encryption orchestrator
+	encryptor := encryption.NewOrchestrator(pathCrypto, contentCrypto, metaCrypto)
+
+	// Create storage and multipart components
+	store := storage.NewStore(s3Backend, encryptor)
+	mpManager := multipart.NewManager(s3Backend, encryptor, multipart.Config{
+		MinPartSize: multipart.DefaultMinPartSize,
+	})
 
 	// Create presign service (optional)
 	var presign proxy.PresignService
@@ -93,7 +102,7 @@ func main() {
 	}
 
 	// Create HTTP handler
-	handler := proxy.NewHandler(ops, presign)
+	handler := proxy.NewHandler(store, mpManager, presign)
 
 	// Create server
 	server := &http.Server{

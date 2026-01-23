@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"s3lockbox/internal/crypto"
+	"s3lockbox/internal/multipart"
+	"s3lockbox/internal/storage"
 	"s3lockbox/internal/types"
 
 	"github.com/go-chi/chi/v5"
@@ -18,8 +20,9 @@ import (
 
 // Handler provides HTTP handlers for S3 API.
 type Handler struct {
-	ops     *Operations
-	presign PresignService
+	store     *storage.Store
+	multipart *multipart.Manager
+	presign   PresignService
 }
 
 // normalizeKey cleans up and validates an object key.
@@ -39,10 +42,11 @@ func normalizeKey(key string) string {
 }
 
 // NewHandler creates the HTTP handler.
-func NewHandler(ops *Operations, presign PresignService) *Handler {
+func NewHandler(store *storage.Store, mp *multipart.Manager, presign PresignService) *Handler {
 	return &Handler{
-		ops:     ops,
-		presign: presign,
+		store:     store,
+		multipart: mp,
+		presign:   presign,
 	}
 }
 
@@ -107,7 +111,7 @@ func (h *Handler) handlePresignAPI(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleHeadBucket(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")
 
-	if err := h.ops.HeadBucket(r.Context(), bucket); err != nil {
+	if err := h.store.HeadBucket(r.Context(), bucket); err != nil {
 		h.writeError(w, err)
 		return
 	}
@@ -132,7 +136,7 @@ func (h *Handler) handleListObjects(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	result, err := h.ops.ListObjects(r.Context(), bucket, prefix, delimiter, maxKeys, token)
+	result, err := h.store.List(r.Context(), bucket, prefix, delimiter, maxKeys, token)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -165,7 +169,7 @@ func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.ops.PutObject(r.Context(), bucket, key, r.Body, r.ContentLength, contentType); err != nil {
+	if err := h.store.Put(r.Context(), bucket, key, r.Body, r.ContentLength, contentType); err != nil {
 		h.writeError(w, err)
 		return
 	}
@@ -208,7 +212,7 @@ func (h *Handler) doGetObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		return
 	}
 
-	body, meta, err := h.ops.GetObject(r.Context(), bucket, key)
+	body, meta, err := h.store.Get(r.Context(), bucket, key)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -235,7 +239,7 @@ func (h *Handler) doGetObject(w http.ResponseWriter, r *http.Request, bucket, ke
 // handleRangeRequest handles GET with Range header
 func (h *Handler) handleRangeRequest(w http.ResponseWriter, r *http.Request, bucket, key, rangeHeader string) {
 	// First get total size
-	meta, err := h.ops.HeadObject(r.Context(), bucket, key)
+	meta, err := h.store.Head(r.Context(), bucket, key)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -247,7 +251,7 @@ func (h *Handler) handleRangeRequest(w http.ResponseWriter, r *http.Request, buc
 		return
 	}
 
-	body, length, err := h.ops.GetObjectRange(r.Context(), bucket, key, start, end)
+	body, length, err := h.store.GetRange(r.Context(), bucket, key, start, end)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -290,7 +294,7 @@ func (h *Handler) handleDeleteObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.ops.DeleteObject(r.Context(), bucket, key); err != nil {
+	if err := h.store.Delete(r.Context(), bucket, key); err != nil {
 		h.writeError(w, err)
 		return
 	}
@@ -308,7 +312,7 @@ func (h *Handler) handleHeadObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	meta, err := h.ops.HeadObject(r.Context(), bucket, key)
+	meta, err := h.store.Head(r.Context(), bucket, key)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -358,7 +362,7 @@ func (h *Handler) handleCreateMultipart(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	uploadID, err := h.ops.CreateMultipartUpload(r.Context(), bucket, key, contentType)
+	uploadID, err := h.multipart.Create(r.Context(), bucket, key, contentType)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -401,7 +405,7 @@ func (h *Handler) handleUploadPart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	etag, err := h.ops.UploadPart(r.Context(), bucket, key, uploadID, partNum, r.Body, r.ContentLength)
+	etag, err := h.multipart.UploadPart(r.Context(), bucket, key, uploadID, partNum, r.Body)
 	if err != nil {
 		h.writeError(w, err)
 		return
@@ -445,7 +449,7 @@ func (h *Handler) handleCompleteMultipart(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	if err := h.ops.CompleteMultipartUpload(r.Context(), bucket, key, uploadID, parts); err != nil {
+	if err := h.multipart.Complete(r.Context(), bucket, key, uploadID, parts); err != nil {
 		h.writeError(w, err)
 		return
 	}
@@ -478,7 +482,7 @@ func (h *Handler) handleAbortMultipart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.ops.AbortMultipartUpload(r.Context(), bucket, key, uploadID); err != nil {
+	if err := h.multipart.Abort(r.Context(), bucket, key, uploadID); err != nil {
 		h.writeError(w, err)
 		return
 	}
