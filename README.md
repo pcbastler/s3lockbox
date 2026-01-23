@@ -37,6 +37,14 @@ make build-cli
 chmod 600 keys/keyset.json
 ```
 
+**Or from a password (reproducible, no backup needed):**
+
+```bash
+./bin/s3lockbox keyset generate-from-password --output keys/keyset.json --password "your-strong-password"
+```
+
+The same password always generates the same keyset, enabling recovery without backups.
+
 **Or using make:**
 
 ```bash
@@ -259,11 +267,21 @@ The `s3lockbox` CLI provides keyset management, local encryption/decryption, and
 ### Keyset Management
 
 ```bash
-s3lockbox keyset generate --output keyset.json   # Create new keyset
+# Random keyset (requires backup)
+s3lockbox keyset generate --output keyset.json
+
+# Password-derived keyset (reproducible, no backup needed)
+s3lockbox keyset generate-from-password -o keyset.json --password "your-password"
+s3lockbox keyset generate-from-password -o keyset.json --password-file /path/to/pw
+s3lockbox keyset generate-from-password -o keyset.json  # interactive prompt
+
+# Keyset operations
 s3lockbox keyset list --keyset keyset.json       # Show keys in keyset
 s3lockbox keyset rotate --keyset keyset.json     # Add new primary key
 s3lockbox keyset add-key --keyset keyset.json    # Add non-primary key
 ```
+
+**Password-derived keysets** use Argon2id with strong defaults (64MB memory, 3 iterations). The same password always produces the same keyset, so you can regenerate it anytime without backups.
 
 ### Local Encryption/Decryption
 
@@ -355,6 +373,8 @@ s3lockbox serve -c config.yaml
 ## Security
 
 - **Keyset Backup**: Back up your keyset file securely. Lost keyset = lost data (unrecoverable).
+  - Alternative: Use password-derived keysets (`generate-from-password`) - regenerate anytime with the same password.
+- **Password Strength**: For password-derived keysets, use strong passwords (12+ characters). The keyset is only as secure as the password.
 - **Key Rotation**: Use `keyset rotate` to add new keys. Old keys remain for decryption.
 - **Key Isolation**: Use separate keys for encryption and presigning.
 - **File Permissions**: Keyset and key files should be `chmod 600`.
