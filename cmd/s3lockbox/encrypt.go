@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 	"s3lockbox/internal/crypto"
@@ -11,8 +12,8 @@ import (
 
 var encryptCmd = &cobra.Command{
 	Use:   "encrypt [input] [output]",
-	Short: "Encrypt a file locally",
-	Long: `Encrypts a file using the same internal format as put/get commands.
+	Short: "Encrypt a file or folder locally",
+	Long: `Encrypts files using the same internal format as put/get commands.
 
 This allows you to:
   - Encrypt files locally for manual upload to S3
@@ -27,13 +28,15 @@ Requires either a config file (-c) or direct keyset path (-k).
 
 Input/output can be specified as positional arguments or flags.
 Positional arguments take precedence over flags.
-Use "-" for stdin/stdout.
+Use "-" for stdin/stdout (single file only).
+Use -r for recursive encryption of directories.
 
 Examples:
   s3lockbox -k keyset.json encrypt plaintext.txt encrypted.bin
   s3lockbox -c config.yaml encrypt plaintext.txt encrypted.bin
   s3lockbox -k keyset.json encrypt -i plaintext.txt -o encrypted.bin
-  s3lockbox -k keyset.json encrypt - -  # stdin to stdout`,
+  s3lockbox -k keyset.json encrypt - -  # stdin to stdout
+  s3lockbox -k keyset.json encrypt -r ./docs/ ./encrypted/`,
 	Args: cobra.MaximumNArgs(2),
 	RunE: runEncrypt,
 }
@@ -42,6 +45,7 @@ func runEncrypt(cmd *cobra.Command, args []string) error {
 	// Get input/output paths: positional args take precedence
 	inputPath, _ := cmd.Flags().GetString("input")
 	outputPath, _ := cmd.Flags().GetString("output")
+	recursive, _ := cmd.Flags().GetBool("recursive")
 
 	if len(args) >= 1 {
 		inputPath = args[0]
@@ -56,6 +60,28 @@ func runEncrypt(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	// Create content encryptor
+	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
+	if err != nil {
+		return fmt.Errorf("create content encryptor: %w", err)
+	}
+
+	// Handle recursive mode
+	if recursive {
+		if inputPath == "" || inputPath == "-" {
+			return fmt.Errorf("recursive mode requires input directory")
+		}
+		if outputPath == "" || outputPath == "-" {
+			return fmt.Errorf("recursive mode requires output directory")
+		}
+		return encryptRecursive(contentCrypto, inputPath, outputPath)
+	}
+
+	// Single file mode
+	return encryptFile(contentCrypto, inputPath, outputPath)
+}
+
+func encryptFile(contentCrypto crypto.ContentEncryptor, inputPath, outputPath string) error {
 	// Open input
 	var input io.Reader = os.Stdin
 	if inputPath != "" && inputPath != "-" {
@@ -70,18 +96,19 @@ func runEncrypt(cmd *cobra.Command, args []string) error {
 	// Open output
 	var output io.Writer = os.Stdout
 	if outputPath != "" && outputPath != "-" {
+		// Create parent directories if needed
+		dir := filepath.Dir(outputPath)
+		if dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				return fmt.Errorf("create directory: %w", err)
+			}
+		}
 		f, err := os.Create(outputPath)
 		if err != nil {
 			return fmt.Errorf("create output: %w", err)
 		}
 		defer f.Close()
 		output = f
-	}
-
-	// Create content encryptor (internal format, same as put/get commands)
-	contentCrypto, err := crypto.NewContentEncryptor(km.ContentKey())
-	if err != nil {
-		return fmt.Errorf("create content encryptor: %w", err)
 	}
 
 	// Encrypt using streaming reader
@@ -102,10 +129,45 @@ func runEncrypt(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+func encryptRecursive(contentCrypto crypto.ContentEncryptor, inputDir, outputDir string) error {
+	var count int
+	err := filepath.Walk(inputDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+
+		// Compute relative path and output path
+		relPath, err := filepath.Rel(inputDir, path)
+		if err != nil {
+			return fmt.Errorf("compute relative path: %w", err)
+		}
+
+		// Add .enc extension
+		outPath := filepath.Join(outputDir, relPath+".enc")
+
+		if err := encryptFile(contentCrypto, path, outPath); err != nil {
+			return fmt.Errorf("encrypt %s: %w", relPath, err)
+		}
+		count++
+		return nil
+	})
+
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(os.Stderr, "Encrypted %d files\n", count)
+	return nil
+}
+
 func init() {
 	rootCmd.AddCommand(encryptCmd)
 
 	encryptCmd.Flags().StringP("config", "c", "", "Path to configuration file")
 	encryptCmd.Flags().StringP("input", "i", "", "Input file (default: stdin)")
 	encryptCmd.Flags().StringP("output", "o", "", "Output file (default: stdout)")
+	encryptCmd.Flags().BoolP("recursive", "r", false, "Recursively encrypt all files in directory")
 }

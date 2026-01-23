@@ -62,7 +62,7 @@ func runGet(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
 	if recursive {
-		return downloadRecursive(ctx, s3ctx, bucket, key, localPath, showProgress)
+		return downloadRecursive(ctx, s3ctx, bucket, key, localPath, showProgress, unencrypted)
 	}
 
 	if unencrypted {
@@ -205,7 +205,7 @@ func downloadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath 
 	return nil
 }
 
-func downloadRecursive(ctx context.Context, s3ctx *S3Context, bucket, prefix, localDir string, showProgress bool) error {
+func downloadRecursive(ctx context.Context, s3ctx *S3Context, bucket, prefix, localDir string, showProgress, unencrypted bool) error {
 	// Ensure prefix ends with / for directory-like behavior
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
 		prefix += "/"
@@ -255,7 +255,13 @@ func downloadRecursive(ctx context.Context, s3ctx *S3Context, bucket, prefix, lo
 			fmt.Fprintf(os.Stderr, "[%d/%d] %s\n", i+1, len(objects), obj.key)
 		}
 
-		if err := downloadFile(ctx, s3ctx, bucket, obj.key, localPath, showProgress); err != nil {
+		var err error
+		if unencrypted {
+			err = downloadFileRaw(ctx, s3ctx, bucket, obj.key, localPath, showProgress)
+		} else {
+			err = downloadFile(ctx, s3ctx, bucket, obj.key, localPath, showProgress)
+		}
+		if err != nil {
 			return fmt.Errorf("download %s: %w", obj.key, err)
 		}
 
@@ -263,7 +269,11 @@ func downloadRecursive(ctx context.Context, s3ctx *S3Context, bucket, prefix, lo
 	}
 
 	if showProgress {
-		fmt.Fprintf(os.Stderr, "Downloaded %d files (%s)\n", len(objects), formatSize(totalSize))
+		if unencrypted {
+			fmt.Fprintf(os.Stderr, "Downloaded %d files (raw) (%s)\n", len(objects), formatSize(totalSize))
+		} else {
+			fmt.Fprintf(os.Stderr, "Downloaded %d files (%s)\n", len(objects), formatSize(totalSize))
+		}
 	}
 
 	return nil
