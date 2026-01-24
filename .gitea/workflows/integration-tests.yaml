@@ -82,8 +82,15 @@ jobs:
       - name: Build test containers
         run: make test-integration-build
 
+      - name: Prepare results directory
+        run: mkdir -p tests/integration/results
+
       - name: Run integration tests (MinIO)
-        run: make test-integration-minio
+        id: integration-tests
+        run: |
+          set +e
+          make test-integration-minio 2>&1 | tee tests/integration/results/test-output.log
+          echo "exit_code=$?" >> $GITHUB_OUTPUT
 
       # - name: Run integration tests (Parallel)
       #   if: ${{ inputs.test_type == 'parallel' }}
@@ -98,3 +105,7 @@ jobs:
           name: integration-test-results
           path: tests/integration/results/
           retention-days: 7
+
+      - name: Check test result
+        if: always()
+        run: exit ${{ steps.integration-tests.outputs.exit_code }}
