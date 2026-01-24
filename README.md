@@ -12,9 +12,9 @@ Cloud storage providers can access your data. Even with server-side encryption (
 - Works with any S3-compatible storage (AWS, Hetzner, Wasabi, Backblaze, MinIO, etc.)
 
 ```
-┌──────────────────────────────────────────────────────────────────────────┐
-│ YOUR INFRASTRUCTURE (trusted)                                            │
-│                                                                          │
+┌─────────────────────────────────────────────────────────────────────────┐
+│ YOUR INFRASTRUCTURE (trusted)                                           │
+│                                                                         │
 │   ┌────────┐              ┌─────────────────┐                           │
 │   │ Client │  Plaintext   │   S3 LOCKBOX    │                           │
 │   │        │ ───────────► │                 │                           │
@@ -23,8 +23,8 @@ Cloud storage providers can access your data. Even with server-side encryption (
 │   │ etc.   │              │  - Contents     │                           │
 │   └────────┘              │  - Metadata     │                           │
 │                           └────────┬────────┘                           │
-│                                    │                                     │
-│                              Keys stay here                              │
+│                                    │                                    │
+│                              Keys stay here                             │
 └────────────────────────────────────┼────────────────────────────────────┘
                                      │
                               Only ciphertext
