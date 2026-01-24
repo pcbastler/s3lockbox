@@ -45,6 +45,7 @@ type S3Backend interface {
 	UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error)
 	CompleteMultipartUpload(ctx context.Context, bucket, key, uploadID string, parts []types.CompletedPart) error
 	AbortMultipartUpload(ctx context.Context, bucket, key, uploadID string) error
+	ListMultipartUploads(ctx context.Context, bucket, keyMarker, uploadIDMarker string, maxUploads int) ([]types.MultipartUploadInfo, string, string, error)
 
 	// Lifecycle
 	PutBucketLifecycle(ctx context.Context, bucket string, config []byte) error

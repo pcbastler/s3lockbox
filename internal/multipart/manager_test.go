@@ -462,6 +462,134 @@ func TestTinkMultipartState(t *testing.T) {
 	}
 }
 
+// ============================================================================
+// Manager with OrphanCleaner Tests
+// ============================================================================
+
+func TestManager_NewManagerWithMetrics(t *testing.T) {
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket(testBucket)
+
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	pathCrypto, _ := crypto.NewPathEncryptor(key)
+	handle, _ := keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
+	saead, _ := streamingaead.New(handle)
+	tinkCrypto := crypto.NewTinkContentEncryptor(saead, key, 4096)
+	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
+	encryptor := encryption.NewOrchestrator(pathCrypto, tinkCrypto, metaCrypto, nil)
+
+	// Create manager with orphan cleanup enabled
+	manager := NewManagerWithMetrics(mockBackend, encryptor, Config{
+		MinPartSize: 1024,
+		OrphanCleanup: OrphanCleanerConfig{
+			Enabled:      true,
+			AgeThreshold: 0,
+			Buckets:      []string{testBucket},
+		},
+	}, nil)
+
+	if manager.orphanCleaner == nil {
+		t.Error("expected orphanCleaner to be created when enabled")
+	}
+
+	manager.Stop()
+}
+
+func TestManager_NewManagerWithMetrics_Disabled(t *testing.T) {
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket(testBucket)
+
+	key := make([]byte, 32)
+	pathCrypto, _ := crypto.NewPathEncryptor(key)
+	handle, _ := keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
+	saead, _ := streamingaead.New(handle)
+	tinkCrypto := crypto.NewTinkContentEncryptor(saead, key, 4096)
+	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
+	encryptor := encryption.NewOrchestrator(pathCrypto, tinkCrypto, metaCrypto, nil)
+
+	// Create manager with orphan cleanup disabled
+	manager := NewManagerWithMetrics(mockBackend, encryptor, Config{
+		MinPartSize: 1024,
+		OrphanCleanup: OrphanCleanerConfig{
+			Enabled: false,
+		},
+	}, nil)
+
+	if manager.orphanCleaner != nil {
+		t.Error("expected orphanCleaner to be nil when disabled")
+	}
+
+	manager.Stop()
+}
+
+func TestManager_RunStartupCleanup(t *testing.T) {
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket(testBucket)
+
+	// Create an orphaned upload directly on backend
+	_, _ = mockBackend.CreateMultipartUpload(context.Background(), testBucket, "orphan.txt", "", nil)
+
+	key := make([]byte, 32)
+	pathCrypto, _ := crypto.NewPathEncryptor(key)
+	handle, _ := keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
+	saead, _ := streamingaead.New(handle)
+	tinkCrypto := crypto.NewTinkContentEncryptor(saead, key, 4096)
+	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
+	encryptor := encryption.NewOrchestrator(pathCrypto, tinkCrypto, metaCrypto, nil)
+
+	manager := NewManagerWithMetrics(mockBackend, encryptor, Config{
+		MinPartSize: 1024,
+		OrphanCleanup: OrphanCleanerConfig{
+			Enabled:      true,
+			AgeThreshold: 0, // Clean everything
+			Buckets:      []string{testBucket},
+		},
+	}, nil)
+
+	// Run startup cleanup
+	err := manager.RunStartupCleanup(context.Background())
+	if err != nil {
+		t.Fatalf("RunStartupCleanup failed: %v", err)
+	}
+
+	// Verify orphaned upload was cleaned
+	uploads, _, _, _ := mockBackend.ListMultipartUploads(context.Background(), testBucket, "", "", 100)
+	if len(uploads) != 0 {
+		t.Errorf("expected 0 orphaned uploads after cleanup, got %d", len(uploads))
+	}
+
+	manager.Stop()
+}
+
+func TestManager_RunStartupCleanup_NoOrphanCleaner(t *testing.T) {
+	mockBackend := backend.NewMockS3Backend()
+	mockBackend.CreateBucket(testBucket)
+
+	key := make([]byte, 32)
+	pathCrypto, _ := crypto.NewPathEncryptor(key)
+	handle, _ := keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
+	saead, _ := streamingaead.New(handle)
+	tinkCrypto := crypto.NewTinkContentEncryptor(saead, key, 4096)
+	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
+	encryptor := encryption.NewOrchestrator(pathCrypto, tinkCrypto, metaCrypto, nil)
+
+	// Create manager without metrics (orphan cleaner will be nil)
+	manager := NewManager(mockBackend, encryptor, Config{
+		MinPartSize: 1024,
+	})
+
+	// Should return nil without error
+	err := manager.RunStartupCleanup(context.Background())
+	if err != nil {
+		t.Errorf("RunStartupCleanup should return nil when orphanCleaner is nil, got: %v", err)
+	}
+
+	manager.Stop()
+}
+
 func newTestManager(t *testing.T, minPartSize int) (*Manager, *backend.MockS3Backend) {
 	t.Helper()
 

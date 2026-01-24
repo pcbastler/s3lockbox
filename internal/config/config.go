@@ -185,6 +185,33 @@ type MultipartConfig struct {
 	TTL int `yaml:"ttl"`
 	// CleanupInterval in seconds for checking expired uploads (default: 3600 = 1 hour)
 	CleanupInterval int `yaml:"cleanup_interval"`
+	// OrphanCleanup configures cleanup of orphaned S3 multipart uploads
+	OrphanCleanup OrphanCleanupConfig `yaml:"orphan_cleanup"`
+}
+
+// OrphanCleanupConfig holds settings for cleaning up orphaned S3 multipart uploads.
+// Orphaned uploads are those that exist on S3 but are not tracked by the proxy
+// (e.g., after a crash).
+type OrphanCleanupConfig struct {
+	// Enabled controls whether orphan cleanup runs (default: true)
+	Enabled *bool `yaml:"enabled"`
+	// AgeThreshold in seconds - uploads older than this are considered orphaned (default: 86400 = 24h)
+	AgeThreshold int `yaml:"age_threshold"`
+	// ScanInterval in seconds for periodic S3 scans (0 = startup only, default: 0)
+	ScanInterval int `yaml:"scan_interval"`
+	// AbortDelay in milliseconds between abort calls for rate limiting (default: 100)
+	AbortDelay int `yaml:"abort_delay"`
+	// Buckets to scan (empty = auto-detect via ListBuckets)
+	Buckets []string `yaml:"buckets"`
+}
+
+// IsOrphanCleanupEnabled returns whether orphan cleanup is enabled.
+// Returns true by default unless explicitly disabled.
+func (c *OrphanCleanupConfig) IsEnabled() bool {
+	if c.Enabled == nil {
+		return true // Default enabled
+	}
+	return *c.Enabled
 }
 
 // Load reads and validates configuration from a YAML file.
@@ -238,6 +265,12 @@ func (c *Config) setDefaults() {
 	}
 	if c.Multipart.CleanupInterval == 0 {
 		c.Multipart.CleanupInterval = 3600 // 1 hour
+	}
+	if c.Multipart.OrphanCleanup.AgeThreshold == 0 {
+		c.Multipart.OrphanCleanup.AgeThreshold = 86400 // 24 hours
+	}
+	if c.Multipart.OrphanCleanup.AbortDelay == 0 {
+		c.Multipart.OrphanCleanup.AbortDelay = 100 // 100ms
 	}
 
 	// Logging defaults

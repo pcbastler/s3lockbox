@@ -18,6 +18,7 @@ import (
 	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/encryption"
 	"s3lockbox/internal/logging"
+	"s3lockbox/internal/middleware"
 	"s3lockbox/internal/multipart"
 	"s3lockbox/internal/proxy"
 	"s3lockbox/internal/storage"
@@ -109,12 +110,34 @@ The server requires a configuration file specifying:
 
 		// Create storage and multipart components
 		store := storage.NewStore(s3Backend, encryptor)
-		mpManager := multipart.NewManager(s3Backend, encryptor, multipart.Config{
+
+		// Build orphan cleanup config
+		var orphanMetrics multipart.OrphanCleanerMetrics
+		if cfg.Metrics.Enabled {
+			orphanMetrics = middleware.NewOrphanCleanerMetrics()
+		}
+
+		orphanCleanupCfg := multipart.OrphanCleanerConfig{
+			Enabled:      cfg.Multipart.OrphanCleanup.IsEnabled(),
+			AgeThreshold: time.Duration(cfg.Multipart.OrphanCleanup.AgeThreshold) * time.Second,
+			ScanInterval: time.Duration(cfg.Multipart.OrphanCleanup.ScanInterval) * time.Second,
+			AbortDelay:   time.Duration(cfg.Multipart.OrphanCleanup.AbortDelay) * time.Millisecond,
+			Buckets:      cfg.Multipart.OrphanCleanup.Buckets,
+		}
+
+		mpManager := multipart.NewManagerWithMetrics(s3Backend, encryptor, multipart.Config{
 			MinPartSize:     multipart.DefaultMinPartSize,
 			UploadTTL:       time.Duration(cfg.Multipart.TTL) * time.Second,
 			CleanupInterval: time.Duration(cfg.Multipart.CleanupInterval) * time.Second,
-		})
-		slog.Info("multipart config", "ttl_seconds", cfg.Multipart.TTL, "cleanup_interval_seconds", cfg.Multipart.CleanupInterval)
+			OrphanCleanup:   orphanCleanupCfg,
+		}, orphanMetrics)
+
+		slog.Info("multipart config",
+			"ttl_seconds", cfg.Multipart.TTL,
+			"cleanup_interval_seconds", cfg.Multipart.CleanupInterval,
+			"orphan_cleanup_enabled", orphanCleanupCfg.Enabled,
+			"orphan_age_threshold_seconds", cfg.Multipart.OrphanCleanup.AgeThreshold,
+		)
 
 		// Create presign service (optional)
 		var presign proxy.PresignService
@@ -143,6 +166,20 @@ The server requires a configuration file specifying:
 			Version:     version,
 			AuditLogger: auditLogger,
 		})
+
+		// Run startup orphan cleanup before accepting requests
+		if orphanCleanupCfg.Enabled {
+			slog.Info("running startup orphan cleanup")
+			cleanupCtx, cleanupCancel := context.WithTimeout(ctx, 5*time.Minute)
+			if err := mpManager.RunStartupCleanup(cleanupCtx); err != nil {
+				slog.Warn("startup orphan cleanup failed", "error", err)
+				// Continue startup - this is not fatal
+			}
+			cleanupCancel()
+
+			// Start periodic cleanup if configured
+			mpManager.StartBackgroundCleanup()
+		}
 
 		// Create server
 		server := &http.Server{

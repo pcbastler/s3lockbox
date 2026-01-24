@@ -22,18 +22,20 @@ const DefaultMinPartSize = 5 * 1024 * 1024
 
 // Config holds configuration for the multipart manager.
 type Config struct {
-	MinPartSize     int           // Minimum size for non-final S3 parts (default 5MB)
-	UploadTTL       time.Duration // 0 = no TTL cleanup
-	CleanupInterval time.Duration // Interval for cleanup checks
+	MinPartSize     int                 // Minimum size for non-final S3 parts (default 5MB)
+	UploadTTL       time.Duration       // 0 = no TTL cleanup
+	CleanupInterval time.Duration       // Interval for cleanup checks
+	OrphanCleanup   OrphanCleanerConfig // Orphan cleanup configuration
 }
 
 // Manager handles multipart upload state and operations.
 type Manager struct {
-	backend   backend.S3Backend
-	encryptor *encryption.Orchestrator
-	registry  *Registry
-	cleaner   *TTLCleaner
-	config    Config
+	backend       backend.S3Backend
+	encryptor     *encryption.Orchestrator
+	registry      *Registry
+	cleaner       *TTLCleaner
+	orphanCleaner *OrphanCleaner
+	config        Config
 }
 
 // NewManager creates a multipart upload manager.
@@ -58,6 +60,34 @@ func NewManager(backend backend.S3Backend, encryptor *encryption.Orchestrator, c
 	}
 
 	return m
+}
+
+// NewManagerWithMetrics creates a multipart upload manager with metrics support.
+func NewManagerWithMetrics(backend backend.S3Backend, encryptor *encryption.Orchestrator, config Config, orphanMetrics OrphanCleanerMetrics) *Manager {
+	m := NewManager(backend, encryptor, config)
+
+	// Setup orphan cleaner if enabled
+	if config.OrphanCleanup.Enabled {
+		m.orphanCleaner = NewOrphanCleaner(backend, config.OrphanCleanup, orphanMetrics)
+	}
+
+	return m
+}
+
+// RunStartupCleanup performs one-time orphan cleanup at startup.
+// Should be called after NewManager but before accepting requests.
+func (m *Manager) RunStartupCleanup(ctx context.Context) error {
+	if m.orphanCleaner == nil {
+		return nil
+	}
+	return m.orphanCleaner.RunOnce(ctx)
+}
+
+// StartBackgroundCleanup starts periodic cleanup goroutines (orphan cleanup).
+func (m *Manager) StartBackgroundCleanup() {
+	if m.orphanCleaner != nil {
+		m.orphanCleaner.Start()
+	}
 }
 
 // Create initiates an encrypted multipart upload.
@@ -296,10 +326,13 @@ func (m *Manager) PendingCount() int {
 	return m.registry.Count()
 }
 
-// Stop gracefully stops the cleanup goroutine.
+// Stop gracefully stops the cleanup goroutines.
 func (m *Manager) Stop() {
 	if m.cleaner != nil {
 		m.cleaner.Stop()
+	}
+	if m.orphanCleaner != nil {
+		m.orphanCleaner.Stop()
 	}
 }
 

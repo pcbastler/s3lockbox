@@ -33,6 +33,7 @@ type mockUpload struct {
 	contentType string
 	metadata    map[string]string
 	parts       map[int][]byte
+	initiated   time.Time
 }
 
 // NewMockS3Backend creates a new mock backend with no size validation (permissive).
@@ -347,6 +348,7 @@ func (m *MockS3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, 
 		contentType: contentType,
 		metadata:    metadata,
 		parts:       make(map[int][]byte),
+		initiated:   time.Now(),
 	}
 
 	return uploadID, nil
@@ -427,6 +429,50 @@ func (m *MockS3Backend) AbortMultipartUpload(ctx context.Context, bucket, key, u
 
 	delete(m.uploads, uploadID)
 	return nil
+}
+
+// ListMultipartUploads lists in-progress multipart uploads for a bucket.
+func (m *MockS3Backend) ListMultipartUploads(ctx context.Context, bucket, keyMarker, uploadIDMarker string, maxUploads int) ([]types.MultipartUploadInfo, string, string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	if m.buckets[bucket] == nil {
+		return nil, "", "", types.ErrNoSuchBucket
+	}
+
+	// Collect uploads for this bucket
+	var uploads []types.MultipartUploadInfo
+	for uploadID, upload := range m.uploads {
+		if upload.bucket != bucket {
+			continue
+		}
+
+		// Apply key marker (pagination)
+		if keyMarker != "" && upload.key <= keyMarker {
+			continue
+		}
+
+		uploads = append(uploads, types.MultipartUploadInfo{
+			Key:       upload.key,
+			UploadID:  uploadID,
+			Initiated: upload.initiated,
+		})
+	}
+
+	// Sort by key for consistent ordering
+	sort.Slice(uploads, func(i, j int) bool {
+		return uploads[i].Key < uploads[j].Key
+	})
+
+	// Apply max limit
+	var nextKeyMarker, nextUploadIDMarker string
+	if maxUploads > 0 && len(uploads) > maxUploads {
+		nextKeyMarker = uploads[maxUploads-1].Key
+		nextUploadIDMarker = uploads[maxUploads-1].UploadID
+		uploads = uploads[:maxUploads]
+	}
+
+	return uploads, nextKeyMarker, nextUploadIDMarker, nil
 }
 
 // GetRawObject returns the raw stored data for testing.
