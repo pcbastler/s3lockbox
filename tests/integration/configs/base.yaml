@@ -1,0 +1,40 @@
+# Base Configuration for Integration Tests
+# Feature toggles are controlled via environment variables
+
+listen: "0.0.0.0:9000"
+public_url: "http://s3lockbox:9000"
+
+encryption:
+  keyset_file: "/keys/keyset.json"
+  # AAD controlled via AAD_ENABLED env var in test variants
+
+backend:
+  endpoint: "http://minio:9000"
+  region: "us-east-1"
+  access_key_env: "AWS_ACCESS_KEY_ID"
+  secret_key_env: "AWS_SECRET_ACCESS_KEY"
+
+multipart:
+  ttl: 3600
+  cleanup_interval: 300
+  orphan_cleanup:
+    enabled: true
+    age_threshold: 3600
+
+logging:
+  level: "debug"
+  format: "json"
+
+features:
+  copy_object:
+    enabled: true
+  conditional_requests:
+    enabled: true
+  lifecycle:
+    enabled: false
+  versioning:
+    enabled: false
+
+metrics:
+  enabled: true
+  path: "/_metrics"

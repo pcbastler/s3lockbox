@@ -1,0 +1,116 @@
+# Integration Test Docker Compose
+# Each test instance gets its own isolated stack (minio + s3lockbox + runner)
+# No external network access
+
+version: "3.8"
+
+networks:
+  testnet:
+    driver: bridge
+    internal: true  # No external network access
+
+services:
+  # MinIO backend - S3-compatible storage
+  minio:
+    image: minio/minio:RELEASE.2024-01-16T16-07-38Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio-data:/data
+    networks:
+      - testnet
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # S3 Lockbox proxy
+  s3lockbox:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    depends_on:
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./configs:/config:ro
+      - ./keys:/keys:ro
+    environment:
+      - S3LOCKBOX_LISTEN=0.0.0.0:9000
+      - S3LOCKBOX_KEYSET_FILE=/keys/keyset.json
+      - S3LOCKBOX_ENDPOINT=http://minio:9000
+      - S3LOCKBOX_REGION=us-east-1
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      # Feature toggles (overridable)
+      - FEATURE_COPY_OBJECT=${FEATURE_COPY_OBJECT:-true}
+      - FEATURE_CONDITIONAL=${FEATURE_CONDITIONAL:-true}
+      - FEATURE_VERSIONING=${FEATURE_VERSIONING:-false}
+      - FEATURE_LIFECYCLE=${FEATURE_LIFECYCLE:-false}
+      - AUTH_SIGV4_ENABLED=${AUTH_SIGV4_ENABLED:-false}
+    command: ["-config", "/config/base.yaml"]
+    networks:
+      - testnet
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9000/_health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # Test runner with AWS CLI
+  testrunner:
+    build:
+      context: .
+      dockerfile: Dockerfile.testrunner
+    depends_on:
+      s3lockbox:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/tests:ro
+      - ./expectations.yaml:/tests/expectations.yaml:ro
+      - ./dependencies.yaml:/tests/dependencies.yaml:ro
+      - ./data:/testdata
+      - ./results:/results
+    environment:
+      - AWS_ACCESS_KEY_ID=minioadmin
+      - AWS_SECRET_ACCESS_KEY=minioadmin
+      - AWS_DEFAULT_REGION=us-east-1
+      - S3_ENDPOINT=http://s3lockbox:9000
+      - TEST_BUCKET=test-bucket
+      - TEST_ID=${TEST_ID:-all}
+      # Pass feature state for expectation evaluation
+      - FEATURE_COPY_OBJECT=${FEATURE_COPY_OBJECT:-true}
+      - FEATURE_CONDITIONAL=${FEATURE_CONDITIONAL:-true}
+      - FEATURE_VERSIONING=${FEATURE_VERSIONING:-false}
+      - FEATURE_LIFECYCLE=${FEATURE_LIFECYCLE:-false}
+      - AUTH_SIGV4_ENABLED=${AUTH_SIGV4_ENABLED:-false}
+      - AAD_ENABLED=${AAD_ENABLED:-false}
+      - PRESIGN_ENABLED=${PRESIGN_ENABLED:-false}
+      - RATE_LIMIT_ENABLED=${RATE_LIMIT_ENABLED:-false}
+    networks:
+      - testnet
+    working_dir: /tests
+
+  # MinIO client for bucket setup
+  minio-setup:
+    image: minio/mc:RELEASE.2024-01-16T16-06-34Z
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set myminio http://minio:9000 minioadmin minioadmin;
+      mc mb myminio/test-bucket --ignore-existing;
+      mc version enable myminio/test-bucket || true;
+      echo 'Bucket setup complete';
+      "
+    networks:
+      - testnet
+
+volumes:
+  minio-data:

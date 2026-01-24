@@ -1,0 +1,38 @@
+# Test Runner Container with AWS CLI
+FROM amazon/aws-cli:2.15.10
+
+# Install additional tools
+RUN yum install -y \
+    bash \
+    coreutils \
+    curl \
+    jq \
+    openssl \
+    diffutils \
+    findutils \
+    gzip \
+    tar \
+    wget \
+    && yum clean all
+
+# Install yq for YAML parsing
+RUN curl -sL https://github.com/mikefarah/yq/releases/download/v4.40.5/yq_linux_amd64 -o /usr/local/bin/yq \
+    && chmod +x /usr/local/bin/yq
+
+# Create directories
+RUN mkdir -p /tests /testdata /results
+
+# Set up AWS CLI to use custom endpoint
+ENV AWS_EC2_METADATA_DISABLED=true
+
+# Copy test scripts
+COPY scripts/ /tests/
+
+# Make scripts executable
+RUN chmod +x /tests/*.sh /tests/lib/*.sh 2>/dev/null || true
+
+WORKDIR /tests
+
+# Default: run all tests
+ENTRYPOINT ["/bin/bash", "-c"]
+CMD ["/tests/run-all.sh"]
