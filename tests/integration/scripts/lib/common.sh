@@ -2,7 +2,11 @@
 # Common functions for integration tests
 # Provides logging, assertions, and test utilities
 
-set -euo pipefail
+# Only set errexit if this is the first time being sourced
+# (run-all.sh will disable errexit before sourcing test suites)
+if [[ -z "${_COMMON_SH_SOURCED:-}" ]]; then
+    set -euo pipefail
+fi
 
 # =============================================================================
 # Configuration
@@ -29,16 +33,21 @@ NC='\033[0m' # No Color
 BOLD='\033[1m'
 
 # =============================================================================
-# Test Counters
+# Test Counters (only initialize once)
 # =============================================================================
 
-TESTS_RUN=0
-TESTS_PASSED=0
-TESTS_FAILED=0
-TESTS_SKIPPED=0
-CURRENT_SUITE=""
-FAILED_TESTS=()
-SKIPPED_TESTS=()
+# Use parameter expansion to only initialize if not already set
+# This allows sourcing this file multiple times without resetting counters
+TESTS_RUN=${TESTS_RUN:-0}
+TESTS_PASSED=${TESTS_PASSED:-0}
+TESTS_FAILED=${TESTS_FAILED:-0}
+TESTS_SKIPPED=${TESTS_SKIPPED:-0}
+CURRENT_SUITE="${CURRENT_SUITE:-}"
+# Arrays need special handling for idempotency
+if [[ -z "${_COMMON_SH_SOURCED:-}" ]]; then
+    FAILED_TESTS=()
+    SKIPPED_TESTS=()
+fi
 
 # =============================================================================
 # Logging Functions
@@ -84,8 +93,8 @@ log_pass() {
     if [[ -n "$actual" && -n "$expected" ]]; then
         echo -e "    ${GREEN}→ got: ${actual}, expected: ${expected}${NC}"
     fi
-    ((TESTS_PASSED++))
-    ((TESTS_RUN++))
+    TESTS_PASSED=$((TESTS_PASSED + 1))
+    TESTS_RUN=$((TESTS_RUN + 1))
 }
 
 log_fail() {
@@ -101,8 +110,8 @@ log_fail() {
         echo -e "    ${RED}→ reason: ${reason}${NC}"
     fi
     FAILED_TESTS+=("${test_id}")
-    ((TESTS_FAILED++))
-    ((TESTS_RUN++))
+    TESTS_FAILED=$((TESTS_FAILED + 1))
+    TESTS_RUN=$((TESTS_RUN + 1))
 }
 
 log_skip() {
@@ -110,7 +119,7 @@ log_skip() {
     local reason="${2:-dependency failed}"
     echo -e "  ${YELLOW}⊘ SKIP${NC} ${test_id} (${reason})"
     SKIPPED_TESTS+=("${test_id}")
-    ((TESTS_SKIPPED++))
+    TESTS_SKIPPED=$((TESTS_SKIPPED + 1))
 }
 
 # =============================================================================
@@ -536,5 +545,10 @@ cleanup_on_exit() {
     exit $exit_code
 }
 
-# Set trap for cleanup
-trap cleanup_on_exit EXIT
+# Set trap for cleanup (only once)
+if [[ -z "${_COMMON_SH_SOURCED:-}" ]]; then
+    trap cleanup_on_exit EXIT
+fi
+
+# Mark that common.sh has been sourced
+_COMMON_SH_SOURCED=1

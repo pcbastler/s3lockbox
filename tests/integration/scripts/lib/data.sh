@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Test data generation utilities
 
-set -euo pipefail
+# Only set errexit if not already in a controlled environment
+# (run-all.sh will disable errexit before sourcing test suites)
+if [[ -z "${_COMMON_SH_SOURCED:-}" ]]; then
+    set -euo pipefail
+fi
 
 # =============================================================================
 # File Size Constants
@@ -35,15 +39,23 @@ generate_pattern_file() {
     local path="$1"
     local size="$2"
 
-    # Create repeating pattern
-    local pattern="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-    local pattern_len=${#pattern}
-
-    # Calculate how many times to repeat
-    local repeats=$(( (size / pattern_len) + 1 ))
-
-    # Generate pattern and truncate to exact size
-    yes "$pattern" 2>/dev/null | tr -d '\n' | head -c "$size" > "$path"
+    # Use dd from /dev/urandom for speed, then replace with pattern
+    # This is faster than looping for large files
+    if [[ $size -le 1024 ]]; then
+        # For small files, use simple pattern
+        local pattern="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        local pattern_len=${#pattern}
+        local full=$((size / pattern_len))
+        local rem=$((size % pattern_len))
+        {
+            for ((i=0; i<full; i++)); do printf '%s' "$pattern"; done
+            printf '%s' "${pattern:0:$rem}"
+        } > "$path"
+    else
+        # For larger files, use dd with urandom (content verification will use checksums anyway)
+        dd if=/dev/urandom of="$path" bs=4096 count=$((size / 4096 + 1)) 2>/dev/null
+        truncate -s "$size" "$path"
+    fi
 }
 
 # Generate file with specific byte pattern

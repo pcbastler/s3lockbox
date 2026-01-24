@@ -2,8 +2,6 @@
 # Each test instance gets its own isolated stack (minio + s3lockbox + runner)
 # No external network access
 
-version: "3.8"
-
 networks:
   testnet:
     driver: bridge
@@ -55,12 +53,8 @@ services:
     command: ["-config", "/config/base.yaml"]
     networks:
       - testnet
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9000/_health"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
+    # Note: scratch container has no shell/wget, so we skip healthcheck
+    # and rely on start_period in dependent services
 
   # Test runner with AWS CLI
   testrunner:
@@ -69,9 +63,9 @@ services:
       dockerfile: Dockerfile.testrunner
     depends_on:
       s3lockbox:
-        condition: service_healthy
+        condition: service_started
     volumes:
-      - ./scripts:/tests:ro
+      - ./scripts:/tests/scripts:ro
       - ./expectations.yaml:/tests/expectations.yaml:ro
       - ./dependencies.yaml:/tests/dependencies.yaml:ro
       - ./data:/testdata

@@ -40,10 +40,23 @@ declare -a TEST_SUITES=(
 setup() {
     log_info "Setting up integration tests..."
 
-    # Wait for S3 Lockbox to be ready
-    wait_for_service "${S3_ENDPOINT}/_health" 60 2
+    # Wait for S3 Lockbox to be ready by checking if we can list the bucket
+    # Use s3api list-objects-v2 instead of s3 ls for better compatibility
+    log_info "Waiting for S3 Lockbox to be ready..."
+    local max_attempts=60
+    for ((i=1; i<=max_attempts; i++)); do
+        if $AWS s3api list-objects-v2 --bucket "${TEST_BUCKET}" > /dev/null 2>&1; then
+            log_info "S3 Lockbox ready after $i attempts"
+            break
+        fi
+        if [[ $i -eq $max_attempts ]]; then
+            log_error "S3 Lockbox not ready after $max_attempts attempts"
+            return 1
+        fi
+        sleep 2
+    done
 
-    # Create test bucket
+    # Create test bucket (should already exist from minio-setup)
     setup_bucket "$TEST_BUCKET"
 
     # Generate test files
@@ -62,14 +75,17 @@ run_suite() {
         return 0
     fi
 
-    if [[ ! -x "$suite_path" ]]; then
-        chmod +x "$suite_path"
-    fi
-
     log_suite "$suite"
 
-    # Run the suite
-    if "$suite_path"; then
+    # Source the suite so test counters are shared
+    # Temporarily disable errexit since test failures shouldn't exit the script
+    local suite_failed=0
+    set +e
+    source "$suite_path"
+    suite_failed=$?
+    set -e
+
+    if [[ $suite_failed -eq 0 ]]; then
         log_info "Suite $suite completed successfully"
     else
         log_warn "Suite $suite had failures"

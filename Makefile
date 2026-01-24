@@ -232,12 +232,13 @@ test-s3-all:
 INTEGRATION_DIR=tests/integration
 
 # Generate test keys for integration tests
+# Note: Using 644 permissions so Docker containers can read the keys
 test-integration-setup: build-cli
 	@mkdir -p $(INTEGRATION_DIR)/keys
 	@./$(BUILD_DIR)/$(CLI_BINARY) keyset generate --output $(INTEGRATION_DIR)/keys/keyset.json --force
-	@chmod 600 $(INTEGRATION_DIR)/keys/keyset.json
+	@chmod 644 $(INTEGRATION_DIR)/keys/keyset.json
 	@head -c 32 /dev/urandom > $(INTEGRATION_DIR)/keys/presign.key
-	@chmod 600 $(INTEGRATION_DIR)/keys/presign.key
+	@chmod 644 $(INTEGRATION_DIR)/keys/presign.key
 	@echo "Integration test keys generated in $(INTEGRATION_DIR)/keys/"
 
 # Build integration test containers

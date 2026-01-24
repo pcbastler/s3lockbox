@@ -2,7 +2,7 @@
 # Basic S3 Operations Tests
 # Tests: PUT, GET, HEAD, DELETE operations
 
-set -euo pipefail
+# Note: Script is sourced by run-all.sh, errexit handled there
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/common.sh"
