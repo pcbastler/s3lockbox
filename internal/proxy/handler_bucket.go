@@ -11,6 +11,48 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
+// handleListBuckets handles GET / (list all buckets)
+func (h *Handler) handleListBuckets(w http.ResponseWriter, r *http.Request) {
+	buckets, err := h.store.ListBuckets(r.Context())
+	if err != nil {
+		h.writeError(w, err)
+		return
+	}
+
+	type Bucket struct {
+		Name         string `xml:"Name"`
+		CreationDate string `xml:"CreationDate"`
+	}
+
+	type ListAllMyBucketsResult struct {
+		XMLName xml.Name `xml:"ListAllMyBucketsResult"`
+		Xmlns   string   `xml:"xmlns,attr"`
+		Owner   struct {
+			ID          string `xml:"ID"`
+			DisplayName string `xml:"DisplayName"`
+		} `xml:"Owner"`
+		Buckets struct {
+			Bucket []Bucket `xml:"Bucket"`
+		} `xml:"Buckets"`
+	}
+
+	resp := ListAllMyBucketsResult{
+		Xmlns: "http://s3.amazonaws.com/doc/2006-03-01/",
+	}
+	resp.Owner.ID = "s3lockbox"
+	resp.Owner.DisplayName = "S3 Lockbox"
+
+	for _, name := range buckets {
+		resp.Buckets.Bucket = append(resp.Buckets.Bucket, Bucket{
+			Name:         name,
+			CreationDate: "2024-01-01T00:00:00.000Z",
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/xml")
+	xml.NewEncoder(w).Encode(resp)
+}
+
 // handleHeadBucket handles HEAD /{bucket}
 func (h *Handler) handleHeadBucket(w http.ResponseWriter, r *http.Request) {
 	bucket := chi.URLParam(r, "bucket")

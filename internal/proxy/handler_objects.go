@@ -120,12 +120,29 @@ func (h *Handler) handlePutObject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.Put(r.Context(), bucket, key, r.Body, r.ContentLength, contentType); err != nil {
+	// Extract user metadata from x-amz-meta-* headers
+	userMetadata := extractUserMetadata(r)
+
+	if err := h.store.Put(r.Context(), bucket, key, r.Body, r.ContentLength, contentType, userMetadata); err != nil {
 		h.writeError(w, err)
 		return
 	}
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// extractUserMetadata extracts x-amz-meta-* headers from the request.
+func extractUserMetadata(r *http.Request) map[string]string {
+	metadata := make(map[string]string)
+	for key, values := range r.Header {
+		lowerKey := strings.ToLower(key)
+		if strings.HasPrefix(lowerKey, "x-amz-meta-") && len(values) > 0 {
+			// Remove the x-amz-meta- prefix
+			metaKey := strings.TrimPrefix(lowerKey, "x-amz-meta-")
+			metadata[metaKey] = values[0]
+		}
+	}
+	return metadata
 }
 
 // handleGetObject handles GET /{bucket}/{key}
@@ -219,8 +236,18 @@ func (h *Handler) doGetObject(w http.ResponseWriter, r *http.Request, bucket, ke
 		w.Header().Set("Last-Modified", meta.LastModified.UTC().Format(http.TimeFormat))
 	}
 
+	// Set user metadata as x-amz-meta-* headers
+	setUserMetadataHeaders(w, meta.Metadata)
+
 	if _, err := io.Copy(w, body); err != nil {
 		slog.Error("streaming GET failed", "bucket", bucket, "key", key, "error", err)
+	}
+}
+
+// setUserMetadataHeaders writes user metadata as x-amz-meta-* response headers.
+func setUserMetadataHeaders(w http.ResponseWriter, metadata map[string]string) {
+	for key, value := range metadata {
+		w.Header().Set("x-amz-meta-"+key, value)
 	}
 }
 
@@ -375,6 +402,9 @@ func (h *Handler) handleHeadObject(w http.ResponseWriter, r *http.Request) {
 	if !meta.LastModified.IsZero() {
 		w.Header().Set("Last-Modified", meta.LastModified.UTC().Format(http.TimeFormat))
 	}
+
+	// Set user metadata as x-amz-meta-* headers
+	setUserMetadataHeaders(w, meta.Metadata)
 
 	w.WriteHeader(http.StatusOK)
 }

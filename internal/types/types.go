@@ -19,9 +19,17 @@ const (
 )
 
 // Tink Streaming AEAD constants
+// Note: Tink's AES256GCMHKDF4KBKeyTemplate uses a ciphertext segment size of 4096 bytes.
+// This means each segment contains 4096 - 16 (tag) = 4080 bytes of plaintext.
 const (
-	// TinkSegmentSize is the plaintext segment size (4KB)
-	TinkSegmentSize = 4096
+	// TinkCiphertextSegmentSize is the ciphertext segment size (4KB in Tink 4KB template)
+	TinkCiphertextSegmentSize = 4096
+
+	// TinkTagSize is the GCM authentication tag size
+	TinkTagSize = 16
+
+	// TinkSegmentSize is the plaintext segment size (ciphertext - tag)
+	TinkSegmentSize = TinkCiphertextSegmentSize - TinkTagSize // 4080 bytes
 
 	// TinkHeaderSize is the Tink streaming header size (1 + 32 salt + 7 nonce prefix)
 	TinkHeaderSize = 40
@@ -32,11 +40,8 @@ const (
 	// TinkNoncePrefixSize is the nonce prefix size
 	TinkNoncePrefixSize = 7
 
-	// TinkTagSize is the GCM authentication tag size
-	TinkTagSize = 16
-
-	// TinkEncryptedSegmentSize is the ciphertext segment size (plaintext + tag)
-	TinkEncryptedSegmentSize = TinkSegmentSize + TinkTagSize
+	// TinkEncryptedSegmentSize is the ciphertext segment size (same as TinkCiphertextSegmentSize)
+	TinkEncryptedSegmentSize = TinkCiphertextSegmentSize
 )
 
 // S3Object represents an object in listing responses.

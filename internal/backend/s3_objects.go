@@ -13,21 +13,37 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+// lengthReader wraps an io.Reader and provides Len() method.
+// AWS SDK v2 requires the body to implement Len() int to set Content-Length
+// when the body is not seekable (see github.com/aws/aws-sdk-go-v2/issues/2511).
+type lengthReader struct {
+	io.Reader
+	length int
+}
+
+func (r *lengthReader) Len() int {
+	return r.length
+}
+
 // PutObject uploads an object to S3.
 func (b *s3Backend) PutObject(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string, metadata map[string]string) error {
+	// Wrap body in lengthReader if size is known.
+	// AWS SDK v2 checks for Len() int method to set Content-Length header
+	// when the body is not seekable.
+	var wrappedBody io.Reader = body
+	if size > 0 {
+		wrappedBody = &lengthReader{Reader: body, length: int(size)}
+	}
+
 	input := &s3.PutObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
-		Body:   body,
+		Body:   wrappedBody,
 	}
 
-	// Only set Content-Length for seekable readers (bytes.Reader, strings.Reader, etc.)
-	// For non-seekable readers (io.Pipe), omit it to enable chunked transfer encoding.
-	// This is required for UNSIGNED-PAYLOAD to work correctly with streaming uploads.
+	// Also set ContentLength in input for completeness
 	if size > 0 {
-		if _, ok := body.(io.Seeker); ok {
-			input.ContentLength = aws.Int64(size)
-		}
+		input.ContentLength = aws.Int64(size)
 	}
 	if contentType != "" {
 		input.ContentType = aws.String(contentType)
@@ -38,8 +54,10 @@ func (b *s3Backend) PutObject(ctx context.Context, bucket, key string, body io.R
 
 	// Use UNSIGNED-PAYLOAD for streaming compatibility with S3-compatible backends.
 	// This allows io.Pipe-based streaming without pre-computing Content-SHA256.
+	// Also disable retries since our encrypted stream is not seekable and cannot be rewound.
 	_, err := b.client.PutObject(ctx, input, func(o *s3.Options) {
 		o.APIOptions = append(o.APIOptions, v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware)
+		o.RetryMaxAttempts = 1 // Disable retries - stream is not seekable
 	})
 	return err
 }

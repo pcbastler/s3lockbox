@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 
 	"s3lockbox/internal/backend"
 	"s3lockbox/internal/crypto"
@@ -32,7 +33,7 @@ func NewStore(backend backend.S3Backend, encryptor *encryption.Orchestrator) *St
 }
 
 // Put encrypts and stores an object using streaming.
-func (s *Store) Put(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string) error {
+func (s *Store) Put(ctx context.Context, bucket, key string, body io.Reader, size int64, contentType string, userMetadata map[string]string) error {
 	encKey, err := s.encryptor.EncryptPath(key)
 	if err != nil {
 		return err
@@ -40,8 +41,8 @@ func (s *Store) Put(ctx context.Context, bucket, key string, body io.Reader, siz
 
 	slog.Info("PUT", "bucket", bucket, "path", key, "size", size, "encrypted_path", encKey)
 
-	// Build and encrypt metadata
-	s3Metadata := s.buildEncryptedMetadata(contentType, size)
+	// Build and encrypt metadata (including user metadata)
+	s3Metadata := s.buildEncryptedMetadata(contentType, size, userMetadata)
 
 	// Create encrypting reader
 	encReader := s.encryptor.EncryptReader(body)
@@ -279,6 +280,11 @@ func (s *Store) HeadBucket(ctx context.Context, bucket string) error {
 	return s.backend.HeadBucket(ctx, bucket)
 }
 
+// ListBuckets returns all bucket names.
+func (s *Store) ListBuckets(ctx context.Context) ([]string, error) {
+	return s.backend.ListBuckets(ctx)
+}
+
 // List lists objects with decrypted keys and corrected sizes.
 func (s *Store) List(ctx context.Context, bucket, prefix, delimiter string, maxKeys int, token string) (*types.ListResult, error) {
 	// Encrypt prefix
@@ -428,14 +434,20 @@ func (s *Store) Encryptor() *encryption.Orchestrator {
 	return s.encryptor
 }
 
-// buildEncryptedMetadata creates S3 metadata with encrypted content type and size.
-func (s *Store) buildEncryptedMetadata(contentType string, size int64) map[string]string {
+// buildEncryptedMetadata creates S3 metadata with encrypted content type, size, and user metadata.
+// User metadata keys are prefixed with "u_" to distinguish from system metadata.
+func (s *Store) buildEncryptedMetadata(contentType string, size int64, userMetadata map[string]string) map[string]string {
 	metadata := make(map[string]string)
 	if contentType != "" {
 		metadata["ct"] = contentType
 	}
 	if size >= 0 {
 		metadata["sz"] = fmt.Sprintf("%d", size)
+	}
+
+	// Add user metadata with "u_" prefix
+	for k, v := range userMetadata {
+		metadata["u_"+k] = v
 	}
 
 	if len(metadata) == 0 {
@@ -450,7 +462,7 @@ func (s *Store) buildEncryptedMetadata(contentType string, size int64) map[strin
 	return map[string]string{MetadataKey: encMeta}
 }
 
-// decryptMetadata decrypts metadata and restores original ContentType and Size.
+// decryptMetadata decrypts metadata and restores original ContentType, Size, and user metadata.
 // Returns the plaintext size from metadata, or -1 if not present.
 func (s *Store) decryptMetadata(meta *types.ObjectMeta) int64 {
 	if meta.Metadata == nil {
@@ -478,8 +490,21 @@ func (s *Store) decryptMetadata(meta *types.ObjectMeta) int64 {
 		}
 	}
 
-	// Clear encrypted metadata from response
-	meta.Metadata = nil
+	// Restore user metadata (keys prefixed with "u_")
+	userMeta := make(map[string]string)
+	for k, v := range decMeta {
+		if strings.HasPrefix(k, "u_") {
+			userMeta[strings.TrimPrefix(k, "u_")] = v
+		}
+	}
+
+	// Set user metadata in response (or nil if empty)
+	if len(userMeta) > 0 {
+		meta.Metadata = userMeta
+	} else {
+		meta.Metadata = nil
+	}
+
 	return storedSize
 }
 

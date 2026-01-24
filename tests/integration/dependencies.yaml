@@ -1,0 +1,242 @@
+# Test Dependencies
+# Defines which tests should be skipped if core tests fail
+#
+# If a test in "requires" fails, all tests in "tests" are skipped.
+# This prevents cascading failures and saves time.
+
+dependencies:
+  # Core tests that must pass for most other tests to run
+  core:
+    tests:
+      - PUT-001   # Empty file
+      - PUT-003   # Normal file
+      - GET-002   # Download normal file
+      - DEL-001   # Delete file
+
+  # All PUT tests require core PUT to work
+  put:
+    requires:
+      - PUT-001
+      - PUT-003
+    tests:
+      - PUT-002
+      - PUT-004
+      - PUT-005
+      - PUT-006
+      - PUT-007
+      - PUT-008
+      - PUT-009
+      - PUT-010
+      - PUT-011
+      - PUT-012
+      - PUT-013
+      - PUT-014
+      - PUT-015
+      - PUT-016
+      - PUT-017
+      - PUT-018
+      - PUT-019
+      - PUT-020
+
+  # All GET tests require core GET to work
+  get:
+    requires:
+      - GET-002
+    tests:
+      - GET-001
+      - GET-003
+      - GET-004
+      - GET-005
+      - GET-006
+      - GET-007
+      - GET-008
+      - GET-009
+      - GET-010
+      - GET-011
+      - GET-012
+      - GET-013
+      - GET-014
+      - GET-015
+      - GET-016
+      - GET-017
+      - GET-018
+      - GET-019
+      - GET-020
+
+  # All HEAD tests require PUT and GET
+  head:
+    requires:
+      - PUT-003
+      - GET-002
+    tests:
+      - HEAD-001
+      - HEAD-002
+      - HEAD-003
+      - HEAD-004
+      - HEAD-005
+      - HEAD-006
+
+  # All DELETE tests require PUT
+  delete:
+    requires:
+      - PUT-003
+      - DEL-001
+    tests:
+      - DEL-002
+      - DEL-003
+      - DEL-004
+      - DEL-005
+      - DEL-006
+
+  # Multipart requires basic PUT
+  multipart:
+    requires:
+      - PUT-003
+    tests:
+      - MPU-001
+      - MPU-002
+      - MPU-003
+      - MPU-004
+      - MPU-005
+      - MPU-006
+      - MPU-007
+      - MPU-008
+      - MPU-009
+      - MPU-010
+      - MPU-011
+      - MPU-012
+      - MPU-013
+      - MPU-014
+      - MPU-015
+      - MPU-016
+      - MPU-017
+      - MPU-018
+      - MPU-019
+      - MPU-020
+
+  # Copy requires PUT and GET
+  copy:
+    requires:
+      - PUT-003
+      - GET-002
+    tests:
+      - COPY-001
+      - COPY-002
+      - COPY-003
+      - COPY-004
+      - COPY-005
+      - COPY-006
+      - COPY-007
+
+  # Bucket operations require PUT to have objects
+  bucket:
+    requires:
+      - PUT-003
+    tests:
+      - BKT-002
+      - BKT-003
+      - BKT-004
+      - BKT-005
+      - BKT-006
+      - BKT-007
+      - BKT-008
+      - BKT-009
+
+  # Empty bucket tests have no dependencies
+  bucket_empty:
+    requires: []
+    tests:
+      - BKT-001
+      - BKT-010
+      - BKT-011
+      - BKT-012
+
+  # Versioning requires PUT
+  versioning:
+    requires:
+      - PUT-003
+    tests:
+      - VER-001
+      - VER-002
+      - VER-003
+      - VER-004
+      - VER-005
+      - VER-006
+      - VER-007
+      - VER-008
+      - VER-009
+      - VER-010
+
+  # Lifecycle has no data dependencies
+  lifecycle:
+    requires: []
+    tests:
+      - LFC-001
+      - LFC-002
+      - LFC-003
+      - LFC-004
+      - LFC-005
+
+  # Presign tests are independent (test the endpoint itself)
+  presign:
+    requires: []
+    tests:
+      - PRE-001
+      - PRE-002
+      - PRE-003
+      - PRE-004
+      - PRE-005
+      - PRE-006
+      - PRE-007
+      - PRE-008
+      - PRE-009
+      - PRE-010
+
+  # Auth tests are independent (test authentication itself)
+  auth:
+    requires: []
+    tests:
+      - AUTH-001
+      - AUTH-002
+      - AUTH-003
+      - AUTH-004
+      - AUTH-005
+      - AUTH-006
+      - AUTH-007
+
+  # Rate limiting tests are independent
+  rate_limit:
+    requires: []
+    tests:
+      - RL-001
+      - RL-002
+
+  # Integrity tests require PUT and GET
+  integrity:
+    requires:
+      - PUT-003
+      - GET-002
+    tests:
+      - INT-001
+      - INT-002
+      - INT-003
+      - INT-004
+      - INT-005
+      - INT-006
+      - INT-007
+      - INT-008
+
+  # Error tests may have various dependencies
+  errors:
+    requires: []
+    tests:
+      - ERR-001
+      - ERR-002
+      - ERR-003
+      - ERR-004
+      - ERR-006
+      - ERR-009
+      - ERR-010
+      - ERR-011
+      - ERR-012
+      - ERR-015

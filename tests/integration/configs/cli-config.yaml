@@ -1,0 +1,13 @@
+# CLI Configuration for Integration Tests
+# Used by s3lockbox CLI commands (put, get, list, etc.)
+
+# Connect directly to MinIO (not through proxy)
+# The CLI does its own client-side encryption, so we bypass the proxy
+backend:
+  endpoint: "http://minio:9000"
+  region: "us-east-1"
+  access_key_env: "AWS_ACCESS_KEY_ID"
+  secret_key_env: "AWS_SECRET_ACCESS_KEY"
+
+encryption:
+  keyset_file: "/keys/keyset.json"

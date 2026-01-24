@@ -1,0 +1,8 @@
+# Generated test data
+tests/integration/data/
+
+# Generated keys (except example)
+keys/*.json
+
+# Test results
+results/

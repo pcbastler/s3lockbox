@@ -102,8 +102,8 @@ func uploadFile(ctx context.Context, s3ctx *S3Context, bucket, key, localPath, c
 		reader = NewProgressReader(f, size, name, printProgress)
 	}
 
-	// Upload
-	if err := s3ctx.Store.Put(ctx, bucket, key, reader, size, contentType); err != nil {
+	// Upload (no user metadata from CLI)
+	if err := s3ctx.Store.Put(ctx, bucket, key, reader, size, contentType, nil); err != nil {
 		if showProgress {
 			clearProgress()
 		}

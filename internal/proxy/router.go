@@ -96,6 +96,9 @@ func (h *Handler) RouterWithOptions(opts RouterOptions) http.Handler {
 	// Presign API endpoint
 	r.Post("/_presign", h.handlePresignAPI)
 
+	// List all buckets (root path)
+	r.Get("/", h.handleListBuckets)
+
 	// S3 API endpoints
 	r.Route("/{bucket}", func(r chi.Router) {
 		// Bucket operations (exact path match)

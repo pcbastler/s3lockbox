@@ -1,0 +1,634 @@
+# S3 Lockbox Integration Test Expectations
+# Defines expected behavior for each test based on feature configuration
+#
+# Format:
+#   test_id:
+#     default: { status: CODE, desc: "description" }   # Always expected
+#   OR
+#     when:
+#       feature: true/false
+#     then: { status: CODE, desc: "when condition met" }
+#     else: { status: CODE, desc: "when condition not met" }
+
+tests:
+  # ==========================================================================
+  # Basic Operations - Always available
+  # ==========================================================================
+
+  PUT-001:
+    default: { status: 200, desc: "Empty file (0 bytes)" }
+  PUT-002:
+    default: { status: 200, desc: "1 byte file" }
+  PUT-003:
+    default: { status: 200, desc: "Small file (< 5MB)" }
+  PUT-004:
+    default: { status: 200, desc: "Exactly 5MB file" }
+  PUT-005:
+    default: { status: 200, desc: "5MB + 1 byte (multipart threshold)" }
+  PUT-006:
+    default: { status: 200, desc: "Large file (100MB+)" }
+  PUT-007:
+    default: { status: 200, desc: "Special characters in name" }
+  PUT-008:
+    default: { status: 200, desc: "Unicode filename" }
+  PUT-009:
+    default: { status: 200, desc: "Very long path" }
+  PUT-010:
+    default: { status: 200, desc: "Deeply nested path" }
+  PUT-011:
+    default: { status: 200, desc: "Leading slash in path" }
+  PUT-012:
+    default: { status: 200, desc: "Double slashes in path" }
+  PUT-013:
+    default: { status: 200, desc: "Dots in path" }
+  PUT-014:
+    default: { status: 200, desc: "Path with only dots" }
+  PUT-015:
+    default: { status: 200, desc: "Binary file with NULL bytes" }
+  PUT-016:
+    default: { status: 200, desc: "With Content-Type header" }
+  PUT-017:
+    default: { status: 200, desc: "With custom metadata" }
+  PUT-018:
+    default: { status: 200, desc: "With Cache-Control header" }
+  PUT-019:
+    default: { status: 200, desc: "Upload from stdin" }
+  PUT-020:
+    default: { status: 200, desc: "Overwrite existing file" }
+
+  GET-001:
+    default: { status: 200, desc: "Download empty file" }
+  GET-002:
+    default: { status: 200, desc: "Download small file" }
+  GET-003:
+    default: { status: 200, desc: "Download large file" }
+  GET-004:
+    default: { status: 404, desc: "Non-existent file" }
+  GET-005:
+    default: { status: 200, desc: "File with special characters" }
+  GET-006:
+    default: { status: 200, desc: "Download to stdout" }
+  GET-007:
+    default: { status: 206, desc: "Range: first 100 bytes" }
+  GET-008:
+    default: { status: 206, desc: "Range: last 100 bytes" }
+  GET-009:
+    default: { status: 206, desc: "Range: middle section" }
+  GET-010:
+    default: { status: 206, desc: "Range: on segment boundary" }
+  GET-011:
+    default: { status: 206, desc: "Range: across segments" }
+  GET-012:
+    default: { status: 206, desc: "Range: entire file" }
+  GET-013:
+    default: { status: 416, desc: "Range: invalid (end < start)" }
+  GET-014:
+    default: { status: 206, desc: "Range: exceeds file size" }
+  GET-018:
+    default: { status: 200, desc: "Parallel downloads" }
+  GET-019:
+    default: { status: 200, desc: "Check Content-Type header" }
+  GET-020:
+    default: { status: 200, desc: "Check custom metadata" }
+
+  # Conditional requests - depend on feature
+  GET-015:
+    when:
+      conditional: true
+    then: { status: 304, desc: "If-None-Match returns Not Modified" }
+    else: { status: 200, desc: "If-None-Match ignored, returns content" }
+
+  GET-016:
+    when:
+      conditional: true
+    then: { status: 200, desc: "If-Match correct ETag" }
+    else: { status: 200, desc: "If-Match ignored" }
+
+  GET-017:
+    when:
+      conditional: true
+    then: { status: 412, desc: "If-Match wrong ETag" }
+    else: { status: 200, desc: "If-Match ignored, returns content" }
+
+  DEL-001:
+    default: { status: 204, desc: "Delete existing file" }
+  DEL-002:
+    default: { status: 204, desc: "Delete non-existent file (idempotent)" }
+  DEL-003:
+    default: { status: 204, desc: "Delete file with special chars" }
+  DEL-004:
+    default: { status: 200, desc: "Batch delete multiple files" }
+  DEL-005:
+    default: { status: 204, desc: "Delete and recreate" }
+  DEL-006:
+    default: { status: 200, desc: "Recursive delete" }
+
+  HEAD-001:
+    default: { status: 200, desc: "Head existing file" }
+  HEAD-002:
+    default: { status: 404, desc: "Head non-existent file" }
+  HEAD-003:
+    default: { status: 200, desc: "Check Content-Length (decrypted size)" }
+  HEAD-004:
+    default: { status: 200, desc: "Check Content-Type" }
+  HEAD-005:
+    default: { status: 200, desc: "Check custom metadata" }
+  HEAD-006:
+    default: { status: 200, desc: "Check ETag consistency" }
+
+  # ==========================================================================
+  # CopyObject - depends on copy_object feature and AAD
+  # ==========================================================================
+
+  COPY-001:
+    when:
+      copy_object: true
+      aad: false
+    then: { status: 200, desc: "Copy small file" }
+    else: { status: 501, desc: "Copy disabled" }
+
+  COPY-002:
+    when:
+      copy_object: true
+      aad: false
+    then: { status: 200, desc: "Copy large file" }
+    else: { status: 501, desc: "Copy disabled" }
+
+  COPY-003:
+    when:
+      copy_object: true
+      aad: false
+    then: { status: 200, desc: "Copy to different bucket" }
+    else: { status: 501, desc: "Copy disabled" }
+
+  COPY-004:
+    when:
+      copy_object: true
+      aad: false
+    then: { status: 200, desc: "Rename (copy + delete)" }
+    else: { status: 501, desc: "Copy disabled" }
+
+  COPY-005:
+    when:
+      copy_object: true
+      aad: false
+    then: { status: 200, desc: "Copy with new metadata" }
+    else: { status: 501, desc: "Copy disabled" }
+
+  COPY-006:
+    when:
+      copy_object: true
+      aad: false
+    then: { status: 404, desc: "Copy non-existent source" }
+    else: { status: 501, desc: "Copy disabled" }
+
+  COPY-007:
+    when:
+      copy_object: true
+      aad: false
+    then: { status: 200, desc: "Copy source = destination" }
+    else: { status: 501, desc: "Copy disabled" }
+
+  # ==========================================================================
+  # Multipart Upload - Always available
+  # ==========================================================================
+
+  MPU-001:
+    default: { status: 200, desc: "Initiate multipart upload" }
+  MPU-002:
+    default: { status: 200, desc: "Upload single part" }
+  MPU-003:
+    default: { status: 200, desc: "Upload 5MB parts" }
+  MPU-004:
+    default: { status: 200, desc: "Upload unequal parts" }
+  MPU-005:
+    default: { status: 400, desc: "Part < 5MB (not last) fails at complete" }
+  MPU-006:
+    default: { status: 200, desc: "Complete multipart upload" }
+  MPU-007:
+    default: { status: 204, desc: "Abort multipart upload" }
+  MPU-008:
+    default: { status: 200, desc: "List multipart uploads" }
+  MPU-009:
+    default: { status: 404, desc: "Upload part with wrong uploadId" }
+  MPU-010:
+    default: { status: 400, desc: "Complete with wrong order" }
+  MPU-011:
+    default: { status: 400, desc: "Complete with missing parts" }
+  MPU-012:
+    default: { status: 400, desc: "Complete with duplicate part numbers" }
+  MPU-013:
+    default: { status: 200, desc: "Part number 1 (minimum)" }
+  MPU-014:
+    default: { status: 200, desc: "Part number 10000 (maximum)" }
+  MPU-015:
+    default: { status: 400, desc: "Part number 0 (invalid)" }
+  MPU-016:
+    default: { status: 400, desc: "Part number 10001 (invalid)" }
+  MPU-017:
+    default: { status: 200, desc: "Parallel part uploads" }
+  MPU-018:
+    default: { status: 200, desc: "Overwrite part" }
+  MPU-019:
+    default: { status: 200, desc: "Empty last part" }
+  MPU-020:
+    default: { status: 200, desc: "TTL cleanup test" }
+
+  # ==========================================================================
+  # Bucket Operations - Always available
+  # ==========================================================================
+
+  BKT-001:
+    default: { status: 200, desc: "List empty bucket" }
+  BKT-002:
+    default: { status: 200, desc: "List few objects" }
+  BKT-003:
+    default: { status: 200, desc: "List many objects (pagination)" }
+  BKT-004:
+    default: { status: 200, desc: "List with prefix" }
+  BKT-005:
+    default: { status: 200, desc: "List with delimiter" }
+  BKT-006:
+    default: { status: 200, desc: "List with prefix + delimiter" }
+  BKT-007:
+    default: { status: 200, desc: "List with MaxKeys=1" }
+  BKT-008:
+    default: { status: 200, desc: "List with ContinuationToken" }
+  BKT-009:
+    default: { status: 200, desc: "List with StartAfter" }
+  BKT-010:
+    default: { status: 200, desc: "Head bucket" }
+  BKT-011:
+    default: { status: 404, desc: "Head non-existent bucket" }
+  BKT-012:
+    default: { status: 200, desc: "List buckets" }
+
+  # ==========================================================================
+  # Versioning - depends on versioning feature
+  # ==========================================================================
+
+  VER-001:
+    when:
+      versioning: true
+    then: { status: 200, desc: "Put new version" }
+    else: { status: 200, desc: "Put without versioning (normal)" }
+
+  VER-002:
+    when:
+      versioning: true
+    then: { status: 200, desc: "Get latest version" }
+    else: { status: 200, desc: "Get without versioning" }
+
+  VER-003:
+    when:
+      versioning: true
+    then: { status: 200, desc: "Get specific version" }
+    else: { status: 400, desc: "VersionId not supported" }
+
+  VER-004:
+    when:
+      versioning: true
+    then: { status: 200, desc: "List versions" }
+    else: { status: 501, desc: "Versioning disabled" }
+
+  VER-005:
+    when:
+      versioning: true
+    then: { status: 204, desc: "Delete specific version" }
+    else: { status: 400, desc: "VersionId not supported" }
+
+  VER-006:
+    when:
+      versioning: true
+    then: { status: 204, desc: "Delete creates marker" }
+    else: { status: 204, desc: "Normal delete" }
+
+  VER-007:
+    when:
+      versioning: true
+    then: { status: 404, desc: "Get after delete marker" }
+    else: { status: 404, desc: "Get after delete" }
+
+  VER-008:
+    when:
+      versioning: true
+    then: { status: 200, desc: "Get old version after delete" }
+    else: { status: 404, desc: "Object deleted" }
+
+  VER-009:
+    when:
+      versioning: true
+    then: { status: 200, desc: "List with delete markers" }
+    else: { status: 501, desc: "Versioning disabled" }
+
+  VER-010:
+    when:
+      versioning: true
+    then: { status: 200, desc: "Many versions pagination" }
+    else: { status: 501, desc: "Versioning disabled" }
+
+  # ==========================================================================
+  # Lifecycle - depends on lifecycle feature
+  # ==========================================================================
+
+  LFC-001:
+    when:
+      lifecycle: true
+    then: { status: 200, desc: "Put lifecycle rule" }
+    else: { status: 501, desc: "Lifecycle disabled" }
+
+  LFC-002:
+    when:
+      lifecycle: true
+    then: { status: 200, desc: "Get lifecycle rules" }
+    else: { status: 501, desc: "Lifecycle disabled" }
+
+  LFC-003:
+    when:
+      lifecycle: true
+    then: { status: 204, desc: "Delete lifecycle rules" }
+    else: { status: 501, desc: "Lifecycle disabled" }
+
+  LFC-004:
+    when:
+      lifecycle: true
+    then: { status: 200, desc: "Rule with encrypted prefix" }
+    else: { status: 501, desc: "Lifecycle disabled" }
+
+  LFC-005:
+    when:
+      lifecycle: true
+    then: { status: 200, desc: "Multiple rules" }
+    else: { status: 501, desc: "Lifecycle disabled" }
+
+  # ==========================================================================
+  # Presigned URLs - depends on presign feature
+  # ==========================================================================
+
+  PRE-001:
+    when:
+      presign: true
+    then: { status: 200, desc: "Generate GET URL" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-002:
+    when:
+      presign: true
+    then: { status: 200, desc: "Generate PUT URL" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-003:
+    when:
+      presign: true
+    then: { status: 200, desc: "URL with short expiry" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-004:
+    when:
+      presign: true
+    then: { status: 200, desc: "URL with long expiry" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-005:
+    when:
+      presign: true
+    then: { status: 403, desc: "Expired URL rejected" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-006:
+    when:
+      presign: true
+    then: { status: 200, desc: "URL with IP binding" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-007:
+    when:
+      presign: true
+    then: { status: 403, desc: "Wrong IP rejected" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-008:
+    when:
+      presign: true
+    then: { status: 404, desc: "GET URL for non-existent file" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-009:
+    when:
+      presign: true
+    then: { status: 200, desc: "URL with special chars in path" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  PRE-010:
+    when:
+      presign: true
+    then: { status: 200, desc: "URL reuse (replay)" }
+    else: { status: 404, desc: "Presign endpoint not found" }
+
+  # ==========================================================================
+  # Authentication - depends on auth feature
+  # ==========================================================================
+
+  AUTH-001:
+    when:
+      auth: true
+    then: { status: 200, desc: "Valid SigV4 signature" }
+    else: { status: 200, desc: "Auth disabled, request allowed" }
+
+  AUTH-002:
+    when:
+      auth: true
+    then: { status: 403, desc: "Invalid signature rejected" }
+    else: { status: 200, desc: "Auth disabled, invalid sig ignored" }
+
+  AUTH-003:
+    when:
+      auth: true
+    then: { status: 403, desc: "Expired signature rejected" }
+    else: { status: 200, desc: "Auth disabled, expired sig ignored" }
+
+  AUTH-004:
+    when:
+      auth: true
+    then: { status: 403, desc: "Wrong access key rejected" }
+    else: { status: 200, desc: "Auth disabled, wrong key ignored" }
+
+  AUTH-005:
+    when:
+      auth: true
+    then: { status: 403, desc: "Wrong secret key rejected" }
+    else: { status: 200, desc: "Auth disabled, wrong secret ignored" }
+
+  AUTH-006:
+    when:
+      auth: true
+    then: { status: 403, desc: "Missing signature rejected" }
+    else: { status: 200, desc: "Auth disabled, no sig required" }
+
+  AUTH-007:
+    default: { status: 200, desc: "Request without auth (auth disabled)" }
+
+  # ==========================================================================
+  # Rate Limiting - depends on rate_limit feature
+  # ==========================================================================
+
+  RL-001:
+    default: { status: 200, desc: "Request under limit" }
+
+  RL-002:
+    when:
+      rate_limit: true
+    then: { status: 429, desc: "Rate limit exceeded" }
+    else: { status: 200, desc: "No rate limiting" }
+
+  # ==========================================================================
+  # Data Integrity Tests - Always run
+  # ==========================================================================
+
+  INT-001:
+    default: { status: 200, desc: "Upload/download roundtrip identical" }
+  INT-002:
+    default: { status: 200, desc: "Binary file integrity" }
+  INT-003:
+    default: { status: 200, desc: "Large file checksum" }
+  INT-004:
+    default: { status: 200, desc: "Unicode content preserved" }
+  INT-005:
+    default: { status: 200, desc: "Metadata roundtrip" }
+  INT-006:
+    default: { status: 200, desc: "Content-Type preserved" }
+  INT-007:
+    default: { status: 200, desc: "Key rotation compatibility" }
+  INT-008:
+    default: { status: 200, desc: "Multi-keyset decryption" }
+
+  # ==========================================================================
+  # Error Scenarios
+  # ==========================================================================
+
+  ERR-001:
+    default: { status: 503, desc: "Backend unreachable" }
+  ERR-002:
+    default: { status: 504, desc: "Backend timeout" }
+  ERR-003:
+    default: { status: 200, desc: "Retry on transient error" }
+  ERR-004:
+    default: { status: 502, desc: "Corrupt backend response" }
+  ERR-006:
+    default: { status: 500, desc: "Invalid keyset startup error" }
+  ERR-009:
+    default: { status: 500, desc: "Wrong keyset decryption error" }
+  ERR-010:
+    default: { status: 500, desc: "Corrupt encrypted data" }
+  ERR-011:
+    default: { status: 500, desc: "Truncated encrypted data" }
+  ERR-012:
+    default: { status: 500, desc: "Tampered metadata" }
+  ERR-015:
+    default: { status: 413, desc: "Request body too large" }
+
+# ==========================================================================
+# Configuration Presets
+# ==========================================================================
+
+configs:
+  CFG-01-minimal:
+    copy_object: true
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: false
+    auth: false
+    presign: false
+    rate_limit: false
+
+  CFG-02-production:
+    copy_object: true
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: false
+    auth: true
+    presign: true
+    rate_limit: true
+
+  CFG-03-full:
+    copy_object: true
+    conditional: true
+    versioning: true
+    lifecycle: true
+    aad: false
+    auth: true
+    presign: true
+    rate_limit: true
+
+  CFG-04-security-max:
+    copy_object: false  # Disabled by AAD
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: true
+    auth: true
+    presign: true
+    rate_limit: true
+
+  CFG-05-aad-mode:
+    copy_object: false  # Disabled by AAD
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: true
+    auth: false
+    presign: false
+    rate_limit: false
+
+  CFG-06-versioned:
+    copy_object: true
+    conditional: true
+    versioning: true
+    lifecycle: true
+    aad: false
+    auth: false
+    presign: false
+    rate_limit: false
+
+  CFG-07-rate-limited:
+    copy_object: true
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: false
+    auth: false
+    presign: false
+    rate_limit: true
+
+  CFG-08-presign-only:
+    copy_object: true
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: false
+    auth: false
+    presign: true
+    rate_limit: false
+
+  CFG-09-auth-presign:
+    copy_object: true
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: false
+    auth: true
+    presign: true
+    rate_limit: false
+
+  CFG-10-retry:
+    copy_object: true
+    conditional: true
+    versioning: false
+    lifecycle: false
+    aad: false
+    auth: false
+    presign: false
+    rate_limit: false
+    retry: true

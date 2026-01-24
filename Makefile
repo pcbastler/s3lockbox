@@ -1,4 +1,6 @@
-.PHONY: build build-cli test clean run deps lint container test-s3-compat test-s3-all generate-keyset
+.PHONY: build build-cli test clean run deps lint container test-s3-compat test-s3-all generate-keyset \
+	test-integration test-integration-minio test-integration-parallel test-integration-setup \
+	test-integration-suite test-integration-config test-integration-build test-integration-clean
 
 # Binary names
 BINARY=s3proxy
@@ -222,6 +224,104 @@ test-s3-all:
 	@echo ""
 	$(GOTEST) -v -count=1 -timeout 30m ./internal/proxy/
 
+# =============================================================================
+# Integration Tests
+# =============================================================================
+
+# Integration test directory
+INTEGRATION_DIR=tests/integration
+
+# Generate test keys for integration tests
+# Note: Using 644 permissions so Docker containers can read the keys
+test-integration-setup: build-cli
+	@mkdir -p $(INTEGRATION_DIR)/keys
+	@./$(BUILD_DIR)/$(CLI_BINARY) keyset generate --output $(INTEGRATION_DIR)/keys/keyset.json --force
+	@chmod 644 $(INTEGRATION_DIR)/keys/keyset.json
+	@head -c 32 /dev/urandom > $(INTEGRATION_DIR)/keys/presign.key
+	@chmod 644 $(INTEGRATION_DIR)/keys/presign.key
+	@echo "Integration test keys generated in $(INTEGRATION_DIR)/keys/"
+
+# Build integration test containers
+test-integration-build:
+	@echo "Building integration test containers..."
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml build
+
+# Run integration tests with MinIO backend
+test-integration-minio: test-integration-setup test-integration-build
+	@echo ""
+	@echo "Running integration tests with MinIO backend..."
+	@echo ""
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm minio-setup
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml up \
+		--abort-on-container-exit \
+		--exit-code-from testrunner \
+		--scale testrunner=1 \
+		testrunner; \
+	EXIT_CODE=$$?; \
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans; \
+	exit $$EXIT_CODE
+
+# Run integration tests with specific configuration
+# Usage: make test-integration-config CONFIG=auth-enabled
+test-integration-config: test-integration-setup test-integration-build
+	@if [ -z "$(CONFIG)" ]; then \
+		echo "ERROR: CONFIG not set. Usage: make test-integration-config CONFIG=auth-enabled"; \
+		exit 1; \
+	fi
+	@echo ""
+	@echo "Running integration tests with config: $(CONFIG)"
+	@echo ""
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm minio-setup
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml \
+		-f $(INTEGRATION_DIR)/configs/$(CONFIG).yml \
+		up --abort-on-container-exit --exit-code-from testrunner --scale testrunner=1 testrunner; \
+	EXIT_CODE=$$?; \
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans; \
+	exit $$EXIT_CODE
+
+# Run a specific test suite
+# Usage: make test-integration-suite SUITE=test-basic-ops.sh
+test-integration-suite: test-integration-setup test-integration-build
+	@if [ -z "$(SUITE)" ]; then \
+		echo "ERROR: SUITE not set. Usage: make test-integration-suite SUITE=test-basic-ops.sh"; \
+		exit 1; \
+	fi
+	@echo ""
+	@echo "Running integration test suite: $(SUITE)"
+	@echo ""
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm minio-setup
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm \
+		-e RUN_SUITE=$(SUITE) \
+		testrunner; \
+	EXIT_CODE=$$?; \
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans; \
+	exit $$EXIT_CODE
+
+# Default integration test target (uses MinIO)
+test-integration: test-integration-minio
+
+# Run integration tests in parallel with isolated backends
+# Usage: make test-integration-parallel PARALLELISM=4
+test-integration-parallel: test-integration-setup test-integration-build
+	@echo ""
+	@echo "Running integration tests in parallel..."
+	@echo ""
+	PARALLELISM=$(or $(PARALLELISM),4) $(INTEGRATION_DIR)/scripts/run-parallel.sh
+
+# Clean integration test artifacts
+test-integration-clean:
+	@echo "Stopping and removing integration test containers..."
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans --rmi local 2>/dev/null || true
+	@echo "Removing integration test images..."
+	docker rmi integration-s3lockbox integration-testrunner 2>/dev/null || true
+	@echo "Cleaning local files (using Docker for root-owned files)..."
+	docker run --rm -v $(PWD)/$(INTEGRATION_DIR):/work alpine sh -c "rm -rf /work/results/* /work/data/* /work/keys/*" 2>/dev/null || true
+	rm -rf $(INTEGRATION_DIR)/results/* $(INTEGRATION_DIR)/data/* $(INTEGRATION_DIR)/keys/* 2>/dev/null || true
+	@echo "Integration test artifacts cleaned"
+
 # Help
 help:
 	@echo "Available targets:"
@@ -243,3 +343,12 @@ help:
 	@echo "  generate-keyset- Generate Tink keyset and presign key"
 	@echo "  dev            - Run with auto-reload (requires air)"
 	@echo "  container      - Build Docker container"
+	@echo ""
+	@echo "Integration Tests:"
+	@echo "  test-integration          - Run integration tests (default: MinIO backend)"
+	@echo "  test-integration-minio    - Run integration tests with MinIO backend"
+	@echo "  test-integration-parallel - Run tests in parallel (PARALLELISM=4)"
+	@echo "  test-integration-setup    - Generate test keys"
+	@echo "  test-integration-suite    - Run specific suite (SUITE=test-basic-ops.sh)"
+	@echo "  test-integration-config   - Run with config (CONFIG=auth-enabled)"
+	@echo "  test-integration-clean    - Clean integration test artifacts"

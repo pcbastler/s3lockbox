@@ -1,0 +1,100 @@
+name: Integration Tests
+
+on:
+  workflow_dispatch:
+    # inputs:
+    #   test_type:
+    #     description: 'Test type to run'
+    #     required: true
+    #     default: 'minio'
+    #     type: choice
+    #     options:
+    #       - minio
+    #       - parallel
+    #   parallelism:
+    #     description: 'Parallelism for parallel tests (only for parallel type)'
+    #     required: false
+    #     default: '4'
+    #     type: string
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Run unit tests
+        run: go test -v ./...
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Run tests with coverage
+        run: make test-coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: |
+            coverage.out
+            coverage.html
+          retention-days: 7
+
+  integration-tests:
+    runs-on: ubuntu-latest
+    needs: [unit-tests]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Build CLI
+        run: make build-cli
+
+      - name: Setup integration test keys
+        run: make test-integration-setup
+
+      - name: Build test containers
+        run: make test-integration-build
+
+      - name: Run integration tests (MinIO)
+        run: make test-integration-minio
+
+      # - name: Run integration tests (Parallel)
+      #   if: ${{ inputs.test_type == 'parallel' }}
+      #   run: make test-integration-parallel
+      #   env:
+      #     PARALLELISM: ${{ inputs.parallelism }}
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-test-results
+          path: tests/integration/results/
+          retention-days: 7

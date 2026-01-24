@@ -49,7 +49,7 @@ type TinkContentEncryptor struct {
 // NewTinkContentEncryptor creates a new Tink-based content encryptor.
 func NewTinkContentEncryptor(streamingAEAD tink.StreamingAEAD, masterKey []byte, segmentSize int) *TinkContentEncryptor {
 	if segmentSize <= 0 {
-		segmentSize = 4096 // Default 4KB
+		segmentSize = 4080 // Default: Tink 4KB template plaintext size (4096 ciphertext - 16 tag)
 	}
 	return &TinkContentEncryptor{
 		streamingAEAD: streamingAEAD,
@@ -206,25 +206,30 @@ func (t *TinkContentEncryptor) CalculateRangeInfo(plaintextStart, plaintextEnd, 
 }
 
 // CalcEncryptedSize calculates the total encrypted size including Tink header.
+// Tink streaming format: [header (40 bytes)] [segment1] [segment2] ... [last segment]
+// Each segment except the last is exactly EncryptedSegmentSize (4096) bytes.
+// The last segment is marked with a "last segment" flag and contains any remaining bytes.
 func (t *TinkContentEncryptor) CalcEncryptedSize(plaintextSize int64) int64 {
 	if plaintextSize == 0 {
-		// Empty file still has header + one segment
+		// Empty file still has header + one empty segment with just the tag
 		return int64(1 + TinkSaltSize + TinkNoncePrefixSize + TinkTagSize)
 	}
 
-	numSegments := (plaintextSize + int64(t.segmentSize) - 1) / int64(t.segmentSize)
 	headerSize := int64(1 + TinkSaltSize + TinkNoncePrefixSize)
+	segSize := int64(t.segmentSize) // Plaintext per segment (4080 for 4KB template)
 
-	// Last segment may be smaller - adjust
-	lastSegmentPlaintext := plaintextSize % int64(t.segmentSize)
-	if lastSegmentPlaintext == 0 {
-		lastSegmentPlaintext = int64(t.segmentSize)
+	// Calculate number of full segments and remainder
+	numFullSegments := plaintextSize / segSize
+	remainder := plaintextSize % segSize
+
+	if remainder == 0 {
+		// Exact multiple: all segments are full, last one marked as final
+		return headerSize + numFullSegments*int64(t.EncryptedSegmentSize())
 	}
-	lastSegmentCiphertext := lastSegmentPlaintext + TinkTagSize
 
-	// All segments except last are full size
-	fullSegmentsSize := (numSegments - 1) * int64(t.EncryptedSegmentSize())
-
+	// Not exact multiple: full segments + 1 partial last segment
+	fullSegmentsSize := numFullSegments * int64(t.EncryptedSegmentSize())
+	lastSegmentCiphertext := remainder + TinkTagSize
 	return headerSize + fullSegmentsSize + lastSegmentCiphertext
 }
 

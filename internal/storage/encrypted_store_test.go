@@ -22,7 +22,7 @@ func TestStore_PutAndGet(t *testing.T) {
 
 	plaintext := []byte("Hello, World! This is test content.")
 
-	err := store.Put(ctx, testBucket, "test/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain")
+	err := store.Put(ctx, testBucket, "test/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain", nil)
 	if err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestStore_GetRange(t *testing.T) {
 
 	plaintext := []byte("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 
-	err := store.Put(ctx, testBucket, "range/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain")
+	err := store.Put(ctx, testBucket, "range/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain", nil)
 	if err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestStore_Head(t *testing.T) {
 
 	plaintext := []byte("Test content for head")
 
-	err := store.Put(ctx, testBucket, "head/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "application/json")
+	err := store.Put(ctx, testBucket, "head/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "application/json", nil)
 	if err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestStore_Delete(t *testing.T) {
 
 	plaintext := []byte("To be deleted")
 
-	err := store.Put(ctx, testBucket, "delete/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain")
+	err := store.Put(ctx, testBucket, "delete/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain", nil)
 	if err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestStore_List(t *testing.T) {
 
 	files := []string{"list/a.txt", "list/b.txt", "list/sub/c.txt"}
 	for _, f := range files {
-		err := store.Put(ctx, testBucket, f, bytes.NewReader([]byte("content")), 7, "text/plain")
+		err := store.Put(ctx, testBucket, f, bytes.NewReader([]byte("content")), 7, "text/plain", nil)
 		if err != nil {
 			t.Fatalf("Put %s failed: %v", f, err)
 		}
@@ -179,7 +179,7 @@ func TestStore_GetRaw(t *testing.T) {
 
 	plaintext := []byte("Raw test content")
 
-	err := store.Put(ctx, testBucket, "raw/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain")
+	err := store.Put(ctx, testBucket, "raw/file.txt", bytes.NewReader(plaintext), int64(len(plaintext)), "text/plain", nil)
 	if err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
@@ -221,7 +221,7 @@ func TestStore_EmptyContent(t *testing.T) {
 	store, _ := newTestStore(t)
 	ctx := context.Background()
 
-	err := store.Put(ctx, testBucket, "empty/file.txt", bytes.NewReader([]byte{}), 0, "text/plain")
+	err := store.Put(ctx, testBucket, "empty/file.txt", bytes.NewReader([]byte{}), 0, "text/plain", nil)
 	if err != nil {
 		t.Fatalf("Put empty failed: %v", err)
 	}
@@ -253,7 +253,7 @@ func TestStore_LargeContent(t *testing.T) {
 		plaintext[i] = byte(i % 256)
 	}
 
-	err := store.Put(ctx, testBucket, "large/file.bin", bytes.NewReader(plaintext), int64(len(plaintext)), "application/octet-stream")
+	err := store.Put(ctx, testBucket, "large/file.bin", bytes.NewReader(plaintext), int64(len(plaintext)), "application/octet-stream", nil)
 	if err != nil {
 		t.Fatalf("Put large failed: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestStore_ExactSegmentBoundary(t *testing.T) {
 			plaintext[i] = byte(i % 256)
 		}
 
-		err := store.Put(ctx, testBucket, key, bytes.NewReader(plaintext), int64(len(plaintext)), "")
+		err := store.Put(ctx, testBucket, key, bytes.NewReader(plaintext), int64(len(plaintext)), "", nil)
 		if err != nil {
 			t.Fatalf("Put %d bytes failed: %v", size, err)
 		}
@@ -338,7 +338,7 @@ func TestStore_MultipleFiles(t *testing.T) {
 		for i := range data {
 			data[i] = byte(i % 256)
 		}
-		err := store.Put(ctx, testBucket, key, bytes.NewReader(data), int64(len(data)), "")
+		err := store.Put(ctx, testBucket, key, bytes.NewReader(data), int64(len(data)), "", nil)
 		if err != nil {
 			t.Fatalf("Put %s failed: %v", key, err)
 		}
@@ -370,7 +370,7 @@ func TestStore_PathEncryption(t *testing.T) {
 	plainPath := "secret/path/file.txt"
 	content := []byte("test")
 
-	err := store.Put(ctx, testBucket, plainPath, bytes.NewReader(content), int64(len(content)), "")
+	err := store.Put(ctx, testBucket, plainPath, bytes.NewReader(content), int64(len(content)), "", nil)
 	if err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
