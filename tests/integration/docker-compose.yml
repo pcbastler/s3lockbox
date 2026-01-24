@@ -65,10 +65,7 @@ services:
       s3lockbox:
         condition: service_started
     volumes:
-      - ./scripts:/tests/scripts:ro
-      - ./configs:/tests/configs:ro
-      - ./expectations.yaml:/tests/expectations.yaml:ro
-      - ./dependencies.yaml:/tests/dependencies.yaml:ro
+      # Scripts and configs are now baked into the image
       - ./keys:/keys:ro
       - ./data:/testdata
       - ./results:/results

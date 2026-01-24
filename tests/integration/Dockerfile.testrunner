@@ -36,12 +36,17 @@ RUN curl -sL https://github.com/mikefarah/yq/releases/download/v4.40.5/yq_linux_
 # Create directories
 RUN mkdir -p /tests /testdata /results
 
+# Copy complete tests folder into image
+COPY tests/integration /tests
+
+# Make scripts executable
+RUN chmod +x /tests/scripts/*.sh /tests/scripts/lib/*.sh
+
 # Set up AWS CLI to use custom endpoint
 ENV AWS_EC2_METADATA_DISABLED=true
 
 WORKDIR /tests
 
 # Default: run all tests
-# Scripts are mounted at runtime via docker-compose to /tests/scripts
 ENTRYPOINT ["/bin/bash", "-c"]
 CMD ["/tests/scripts/run-all.sh"]
