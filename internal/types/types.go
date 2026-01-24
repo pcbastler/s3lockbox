@@ -99,6 +99,13 @@ type CompletedPart struct {
 	ETag       string
 }
 
+// MultipartUploadInfo represents an in-progress multipart upload from S3.
+type MultipartUploadInfo struct {
+	Key       string
+	UploadID  string
+	Initiated time.Time
+}
+
 // Internal error codes for debugging (Format: PROXY-ERR-XXX)
 const (
 	ErrCodeBackendConnection   = "PROXY-ERR-001" // Backend connection failed

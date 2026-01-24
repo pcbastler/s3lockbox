@@ -131,6 +131,34 @@ multipart:
   # Lower values = more responsive cleanup but slightly more CPU usage
   cleanup_interval: 3600
 
+  # Orphan cleanup: Cleans up S3 multipart uploads orphaned after proxy crashes.
+  # When the proxy crashes, in-memory state is lost but uploads remain on S3.
+  # This scans S3 directly at startup to abort old uploads.
+  orphan_cleanup:
+    # Enable orphan cleanup
+    # Default: true
+    enabled: true
+
+    # Minimum age in seconds before an upload is considered orphaned.
+    # Uploads newer than this are preserved to avoid aborting active uploads.
+    # Default: 86400 (24 hours)
+    age_threshold: 86400
+
+    # Periodic scan interval in seconds (0 = startup only)
+    # Set to a positive value to also scan periodically while running.
+    # Default: 0 (startup only)
+    scan_interval: 0
+
+    # Delay in milliseconds between abort calls (rate limiting)
+    # Prevents overwhelming the S3 backend when cleaning many orphans.
+    # Default: 100
+    abort_delay: 100
+
+    # Specific buckets to scan (empty = auto-detect via ListBuckets)
+    # buckets:
+    #   - "my-bucket"
+    #   - "another-bucket"
+
 # =============================================================================
 # Logging Settings (Optional)
 # =============================================================================

@@ -86,3 +86,40 @@ func (b *s3Backend) AbortMultipartUpload(ctx context.Context, bucket, key, uploa
 	})
 	return err
 }
+
+// ListMultipartUploads lists in-progress multipart uploads.
+// Returns uploads, nextKeyMarker, nextUploadIDMarker for pagination.
+func (b *s3Backend) ListMultipartUploads(ctx context.Context, bucket, keyMarker, uploadIDMarker string, maxUploads int) ([]types.MultipartUploadInfo, string, string, error) {
+	input := &s3.ListMultipartUploadsInput{
+		Bucket: aws.String(bucket),
+	}
+
+	if keyMarker != "" {
+		input.KeyMarker = aws.String(keyMarker)
+	}
+	if uploadIDMarker != "" {
+		input.UploadIdMarker = aws.String(uploadIDMarker)
+	}
+	if maxUploads > 0 {
+		input.MaxUploads = aws.Int32(int32(maxUploads))
+	}
+
+	output, err := b.client.ListMultipartUploads(ctx, input)
+	if err != nil {
+		return nil, "", "", err
+	}
+
+	uploads := make([]types.MultipartUploadInfo, 0, len(output.Uploads))
+	for _, u := range output.Uploads {
+		uploads = append(uploads, types.MultipartUploadInfo{
+			Key:       aws.ToString(u.Key),
+			UploadID:  aws.ToString(u.UploadId),
+			Initiated: aws.ToTime(u.Initiated),
+		})
+	}
+
+	nextKeyMarker := aws.ToString(output.NextKeyMarker)
+	nextUploadIDMarker := aws.ToString(output.NextUploadIdMarker)
+
+	return uploads, nextKeyMarker, nextUploadIDMarker, nil
+}

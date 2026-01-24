@@ -293,6 +293,54 @@ func TestConfig_MultipartDefaults(t *testing.T) {
 	}
 }
 
+func TestConfig_OrphanCleanupDefaults(t *testing.T) {
+	cfg := &Config{}
+	cfg.setDefaults()
+
+	// AgeThreshold should default to 86400 (24 hours)
+	if cfg.Multipart.OrphanCleanup.AgeThreshold != 86400 {
+		t.Errorf("Multipart.OrphanCleanup.AgeThreshold = %d, want 86400", cfg.Multipart.OrphanCleanup.AgeThreshold)
+	}
+	// AbortDelay should default to 100ms
+	if cfg.Multipart.OrphanCleanup.AbortDelay != 100 {
+		t.Errorf("Multipart.OrphanCleanup.AbortDelay = %d, want 100", cfg.Multipart.OrphanCleanup.AbortDelay)
+	}
+	// ScanInterval should default to 0 (startup only)
+	if cfg.Multipart.OrphanCleanup.ScanInterval != 0 {
+		t.Errorf("Multipart.OrphanCleanup.ScanInterval = %d, want 0", cfg.Multipart.OrphanCleanup.ScanInterval)
+	}
+	// Enabled should default to nil (meaning enabled)
+	if cfg.Multipart.OrphanCleanup.Enabled != nil {
+		t.Errorf("Multipart.OrphanCleanup.Enabled = %v, want nil", cfg.Multipart.OrphanCleanup.Enabled)
+	}
+}
+
+func TestOrphanCleanupConfig_IsEnabled(t *testing.T) {
+	tests := []struct {
+		name     string
+		enabled  *bool
+		expected bool
+	}{
+		{"nil (default enabled)", nil, true},
+		{"explicitly true", boolPtr(true), true},
+		{"explicitly false", boolPtr(false), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &OrphanCleanupConfig{Enabled: tt.enabled}
+			got := cfg.IsEnabled()
+			if got != tt.expected {
+				t.Errorf("IsEnabled() = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
+func boolPtr(b bool) *bool {
+	return &b
+}
+
 // ============================================================================
 // Config Load Tests
 // ============================================================================
