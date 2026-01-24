@@ -251,12 +251,16 @@ test-integration-minio: test-integration-setup test-integration-build
 	@echo ""
 	@echo "Running integration tests with MinIO backend..."
 	@echo ""
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
 	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm minio-setup
 	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml up \
 		--abort-on-container-exit \
 		--exit-code-from testrunner \
-		testrunner
-	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v
+		--scale testrunner=1 \
+		testrunner; \
+	EXIT_CODE=$$?; \
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans; \
+	exit $$EXIT_CODE
 
 # Run integration tests with specific configuration
 # Usage: make test-integration-config CONFIG=auth-enabled
@@ -268,11 +272,14 @@ test-integration-config: test-integration-setup test-integration-build
 	@echo ""
 	@echo "Running integration tests with config: $(CONFIG)"
 	@echo ""
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
 	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm minio-setup
 	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml \
 		-f $(INTEGRATION_DIR)/configs/$(CONFIG).yml \
-		up --abort-on-container-exit --exit-code-from testrunner testrunner
-	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v
+		up --abort-on-container-exit --exit-code-from testrunner --scale testrunner=1 testrunner; \
+	EXIT_CODE=$$?; \
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans; \
+	exit $$EXIT_CODE
 
 # Run a specific test suite
 # Usage: make test-integration-suite SUITE=test-basic-ops.sh
@@ -284,11 +291,14 @@ test-integration-suite: test-integration-setup test-integration-build
 	@echo ""
 	@echo "Running integration test suite: $(SUITE)"
 	@echo ""
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
 	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm minio-setup
 	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml run --rm \
 		-e RUN_SUITE=$(SUITE) \
-		testrunner
-	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v
+		testrunner; \
+	EXIT_CODE=$$?; \
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans; \
+	exit $$EXIT_CODE
 
 # Default integration test target (uses MinIO)
 test-integration: test-integration-minio
@@ -303,10 +313,13 @@ test-integration-parallel: test-integration-setup test-integration-build
 
 # Clean integration test artifacts
 test-integration-clean:
-	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans 2>/dev/null || true
-	rm -rf $(INTEGRATION_DIR)/results/*
-	rm -rf $(INTEGRATION_DIR)/data/*
-	rm -rf $(INTEGRATION_DIR)/keys/*
+	@echo "Stopping and removing integration test containers..."
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v --remove-orphans --rmi local 2>/dev/null || true
+	@echo "Removing integration test images..."
+	docker rmi integration-s3lockbox integration-testrunner 2>/dev/null || true
+	@echo "Cleaning local files (using Docker for root-owned files)..."
+	docker run --rm -v $(PWD)/$(INTEGRATION_DIR):/work alpine sh -c "rm -rf /work/results/* /work/data/* /work/keys/*" 2>/dev/null || true
+	rm -rf $(INTEGRATION_DIR)/results/* $(INTEGRATION_DIR)/data/* $(INTEGRATION_DIR)/keys/* 2>/dev/null || true
 	@echo "Integration test artifacts cleaned"
 
 # Help

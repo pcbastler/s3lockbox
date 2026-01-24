@@ -56,18 +56,20 @@ services:
     # Note: scratch container has no shell/wget, so we skip healthcheck
     # and rely on start_period in dependent services
 
-  # Test runner with AWS CLI
+  # Test runner with AWS CLI and s3lockbox CLI
   testrunner:
     build:
-      context: .
-      dockerfile: Dockerfile.testrunner
+      context: ../..
+      dockerfile: tests/integration/Dockerfile.testrunner
     depends_on:
       s3lockbox:
         condition: service_started
     volumes:
       - ./scripts:/tests/scripts:ro
+      - ./configs:/tests/configs:ro
       - ./expectations.yaml:/tests/expectations.yaml:ro
       - ./dependencies.yaml:/tests/dependencies.yaml:ro
+      - ./keys:/keys:ro
       - ./data:/testdata
       - ./results:/results
     environment:
@@ -75,8 +77,11 @@ services:
       - AWS_SECRET_ACCESS_KEY=minioadmin
       - AWS_DEFAULT_REGION=us-east-1
       - S3_ENDPOINT=http://s3lockbox:9000
+      - MINIO_ENDPOINT=http://minio:9000
       - TEST_BUCKET=test-bucket
       - TEST_ID=${TEST_ID:-all}
+      # CLI configuration
+      - S3LOCKBOX=/usr/local/bin/s3lockbox
       # Pass feature state for expectation evaluation
       - FEATURE_COPY_OBJECT=${FEATURE_COPY_OBJECT:-true}
       - FEATURE_CONDITIONAL=${FEATURE_CONDITIONAL:-true}

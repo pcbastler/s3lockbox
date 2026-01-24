@@ -13,12 +13,16 @@ fi
 # =============================================================================
 
 S3_ENDPOINT="${S3_ENDPOINT:-http://s3lockbox:9000}"
+MINIO_ENDPOINT="${MINIO_ENDPOINT:-http://minio:9000}"
 TEST_BUCKET="${TEST_BUCKET:-test-bucket}"
 RESULTS_DIR="${RESULTS_DIR:-/results}"
 TEST_ID="${TEST_ID:-unknown}"
 
-# AWS CLI with custom endpoint
+# AWS CLI with custom endpoint (through s3lockbox proxy - decrypts automatically)
 AWS="aws --endpoint-url ${S3_ENDPOINT}"
+
+# AWS CLI direct to MinIO (bypasses proxy - sees raw encrypted data)
+AWS_MINIO="aws --endpoint-url ${MINIO_ENDPOINT}"
 
 # =============================================================================
 # Colors and Formatting
@@ -533,13 +537,28 @@ cleanup_on_exit() {
     local exit_code=$?
     log_info "Cleaning up test artifacts..."
 
-    # Clean up any test files created
+    # Clean up any test files created in /tmp
+    # Match patterns used by tests: test-*, PUT-*, GET-*, CLI-*, etc.
     rm -rf /tmp/test-* 2>/dev/null || true
+    rm -rf /tmp/PUT-* 2>/dev/null || true
+    rm -rf /tmp/GET-* 2>/dev/null || true
+    rm -rf /tmp/DEL-* 2>/dev/null || true
+    rm -rf /tmp/HEAD-* 2>/dev/null || true
+    rm -rf /tmp/CLI-* 2>/dev/null || true
+    rm -rf /tmp/MPU-* 2>/dev/null || true
+    rm -rf /tmp/BKT-* 2>/dev/null || true
+    rm -rf /tmp/COPY-* 2>/dev/null || true
+    rm -rf /tmp/INT-* 2>/dev/null || true
+    rm -rf /tmp/EDGE-* 2>/dev/null || true
+
+    # Clean up testdata directory
     rm -rf /testdata/test-* 2>/dev/null || true
+    rm -rf /testdata/generated 2>/dev/null || true
+    rm -rf /testdata/special-names 2>/dev/null || true
 
     # Clean up S3 objects if needed
     if [[ "${CLEANUP_S3:-true}" == "true" ]]; then
-        cleanup_prefix "$TEST_BUCKET" "test-${TEST_ID}-" 2>/dev/null || true
+        cleanup_prefix "$TEST_BUCKET" 2>/dev/null || true
     fi
 
     exit $exit_code

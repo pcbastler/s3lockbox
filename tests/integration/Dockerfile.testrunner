@@ -1,5 +1,19 @@
 # Test Runner Container with AWS CLI
+# Stage 1: Build s3lockbox CLI
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 go build -o /s3lockbox ./cmd/s3lockbox
+
+# Stage 2: Test runner with AWS CLI
 FROM amazon/aws-cli:2.15.10
+
+# Copy s3lockbox CLI from builder
+COPY --from=builder /s3lockbox /usr/local/bin/s3lockbox
 
 # Install additional tools
 RUN yum install -y \

@@ -31,6 +31,7 @@ declare -a TEST_SUITES=(
     "test-range.sh"
     "test-integrity.sh"
     "test-edge-cases.sh"
+    "test-cli.sh"
 )
 
 # =============================================================================
@@ -116,6 +117,7 @@ run_single_test() {
         BKT-*) suite="test-listing.sh" ;;
         COPY-*) suite="test-copy.sh" ;;
         INT-*) suite="test-integrity.sh" ;;
+        CLI-*) suite="test-cli.sh" ;;
         *) log_error "Unknown test ID: $test_id"; return 1 ;;
     esac
 
