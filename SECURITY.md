@@ -20,8 +20,8 @@ This document describes the security architecture, threat model, and trust bound
 S3 Lockbox is a transparent encryption proxy that encrypts all data (paths, content, metadata) before storing it in an S3-compatible backend. The goal is to provide confidentiality for data at rest without trusting the storage provider.
 
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                     PLAINTEXT ZONE                               │
+┌─────────────────────────────────────────────────────────────────┐
+│                     PLAINTEXT ZONE                              │
 │  ┌────────┐         ┌─────────────────┐                         │
 │  │ Client │ ◄─────► │   S3 Lockbox    │                         │
 │  └────────┘  TLS    │     Proxy       │                         │
@@ -35,16 +35,16 @@ S3 Lockbox is a transparent encryption proxy that encrypts all data (paths, cont
                     ═══════════╧═══════════  ENCRYPTION BOUNDARY
                                │
 ┌──────────────────────────────┼──────────────────────────────────┐
-│                     CIPHERTEXT ZONE                              │
+│                     CIPHERTEXT ZONE                             │
 │                     ┌────────▼────────┐                         │
 │                     │   S3 Backend    │                         │
 │                     │   (Untrusted)   │                         │
 │                     └─────────────────┘                         │
-│                                                                  │
+│                                                                 │
 │  - Encrypted paths (Base62-encoded ciphertext)                  │
 │  - Encrypted content (Tink Streaming AEAD)                      │
 │  - Encrypted metadata (AES-256-GCM in custom header)            │
-└──────────────────────────────────────────────────────────────────┘
+└─────────────────────────────────────────────────────────────────┘
 ```
 
 ## Trust Model
