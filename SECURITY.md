@@ -117,17 +117,17 @@ Each file is encrypted using Tink's AES-256-GCM-HKDF Streaming AEAD:
 ```
 ┌────────────────────────────────────────────────────────────┐
 │ Header (40 bytes)                                          │
-│ ┌──────────┬──────────────────┬───────────────────────┐   │
-│ │ Len (1B) │ Salt (32 bytes)  │ Nonce Prefix (7B)     │   │
-│ └──────────┴──────────────────┴───────────────────────┘   │
+│ ┌──────────┬──────────────────┬───────────────────────┐    │
+│ │ Len (1B) │ Salt (32 bytes)  │ Nonce Prefix (7B)     │    │
+│ └──────────┴──────────────────┴───────────────────────┘    │
 ├────────────────────────────────────────────────────────────┤
-│ Segment 0: Ciphertext (4KB) + GCM Tag (16B)               │
+│ Segment 0: Ciphertext (4KB) + GCM Tag (16B)                │
 ├────────────────────────────────────────────────────────────┤
-│ Segment 1: Ciphertext (4KB) + GCM Tag (16B)               │
+│ Segment 1: Ciphertext (4KB) + GCM Tag (16B)                │
 ├────────────────────────────────────────────────────────────┤
 │ ...                                                        │
 ├────────────────────────────────────────────────────────────┤
-│ Segment N: Ciphertext (≤4KB) + GCM Tag (16B) [last=true]  │
+│ Segment N: Ciphertext (≤4KB) + GCM Tag (16B) [last=true]   │
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -198,25 +198,25 @@ Stored as:    x-amz-meta-enc-meta: <base64>
 │                    ATTACK SURFACE                           │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
-│  ┌─────────────┐                                           │
-│  │ HTTP API    │ ← Unauthenticated access (if auth off)    │
-│  │ (Port 9000) │ ← Request smuggling                       │
-│  └─────────────┘ ← Large request DoS                       │
+│  ┌─────────────┐                                            │
+│  │ HTTP API    │ ← Unauthenticated access (if auth off)     │
+│  │ (Port 9000) │ ← Request smuggling                        │
+│  └─────────────┘ ← Large request DoS                        │
 │                                                             │
-│  ┌─────────────┐                                           │
-│  │ Keyset File │ ← File permission bypass                  │
-│  │             │ ← Backup exposure                         │
-│  └─────────────┘ ← Memory dump                             │
+│  ┌─────────────┐                                            │
+│  │ Keyset File │ ← File permission bypass                   │
+│  │             │ ← Backup exposure                          │
+│  └─────────────┘ ← Memory dump                              │
 │                                                             │
-│  ┌─────────────┐                                           │
-│  │ Config File │ ← Credential exposure (if embedded)       │
-│  │             │ ← Path traversal                          │
-│  └─────────────┘                                           │
+│  ┌─────────────┐                                            │
+│  │ Config File │ ← Credential exposure (if embedded)        │
+│  │             │ ← Path traversal                           │
+│  └─────────────┘                                            │
 │                                                             │
-│  ┌─────────────┐                                           │
-│  │ S3 Backend  │ ← Credential theft (access/secret key)    │
-│  │ Credentials │                                           │
-│  └─────────────┘                                           │
+│  ┌─────────────┐                                            │
+│  │ S3 Backend  │ ← Credential theft (access/secret key)     │
+│  │ Credentials │                                            │
+│  └─────────────┘                                            │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
 ```
