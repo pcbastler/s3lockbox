@@ -11,6 +11,9 @@ bin/
 # Test binary
 *.test
 
+# Testing
+tests/integration/data
+
 # Output of go coverage
 *.out
 coverage.html
