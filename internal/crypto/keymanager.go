@@ -68,7 +68,7 @@ func NewKeyManager(cfg KeyManagerConfig) (*KeyManager, error) {
 	}
 
 	if cfg.SegmentSize <= 0 {
-		cfg.SegmentSize = 4 * 1024 // Default 4KB (matches Tink AES256GCMHKDF4KB template)
+		cfg.SegmentSize = types.TinkSegmentSize // 4080 bytes (Tink 4KB template: 4096 ciphertext - 16 tag)
 	}
 
 	// Load keyset
