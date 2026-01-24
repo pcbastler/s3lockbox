@@ -8,6 +8,7 @@ import (
 	"s3lockbox/internal/types"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -20,8 +21,13 @@ func (b *s3Backend) PutObject(ctx context.Context, bucket, key string, body io.R
 		Body:   body,
 	}
 
+	// Only set Content-Length for seekable readers (bytes.Reader, strings.Reader, etc.)
+	// For non-seekable readers (io.Pipe), omit it to enable chunked transfer encoding.
+	// This is required for UNSIGNED-PAYLOAD to work correctly with streaming uploads.
 	if size > 0 {
-		input.ContentLength = aws.Int64(size)
+		if _, ok := body.(io.Seeker); ok {
+			input.ContentLength = aws.Int64(size)
+		}
 	}
 	if contentType != "" {
 		input.ContentType = aws.String(contentType)
@@ -30,7 +36,11 @@ func (b *s3Backend) PutObject(ctx context.Context, bucket, key string, body io.R
 		input.Metadata = metadata
 	}
 
-	_, err := b.client.PutObject(ctx, input)
+	// Use UNSIGNED-PAYLOAD for streaming compatibility with S3-compatible backends.
+	// This allows io.Pipe-based streaming without pre-computing Content-SHA256.
+	_, err := b.client.PutObject(ctx, input, func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware)
+	})
 	return err
 }
 
