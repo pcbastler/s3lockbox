@@ -378,6 +378,32 @@ export S3_TEST_BUCKET="your-test-bucket"
 make test-s3-compat
 ```
 
+### Integration Testing
+
+Docker-based integration tests using AWS CLI against the proxy with MinIO backend:
+
+```bash
+# Run all integration tests
+make test-integration
+
+# Run tests in parallel (4 workers by default)
+make test-integration-parallel PARALLELISM=8
+
+# Run specific test suite
+make test-integration-suite SUITE=test-range.sh
+```
+
+Available test suites:
+- `test-basic-ops.sh` - PUT/GET/HEAD/DELETE operations
+- `test-multipart.sh` - Multipart upload workflows
+- `test-range.sh` - Range request handling
+- `test-listing.sh` - Bucket listing with pagination
+- `test-copy.sh` - Server-side copy operations
+- `test-integrity.sh` - Data integrity verification
+- `test-edge-cases.sh` - Boundary conditions (4KB segments, 5MB threshold)
+
+Tests run in isolated Docker containers with no external network access.
+
 ## License
 
 This software is proprietary. See [LICENSE](LICENSE) for details.
