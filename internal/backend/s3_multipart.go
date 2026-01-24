@@ -7,6 +7,7 @@ import (
 	"s3lockbox/internal/types"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -35,19 +36,29 @@ func (b *s3Backend) CreateMultipartUpload(ctx context.Context, bucket, key, cont
 
 // UploadPart uploads a part of a multipart upload.
 func (b *s3Backend) UploadPart(ctx context.Context, bucket, key, uploadID string, partNum int, body io.Reader, size int64) (string, error) {
+	// Wrap body in lengthReader if size is known (same as PutObject).
+	var wrappedBody io.Reader = body
+	if size > 0 {
+		wrappedBody = &lengthReader{Reader: body, length: int(size)}
+	}
+
 	input := &s3.UploadPartInput{
 		Bucket:     aws.String(bucket),
 		Key:        aws.String(key),
 		UploadId:   aws.String(uploadID),
 		PartNumber: aws.Int32(int32(partNum)),
-		Body:       body,
+		Body:       wrappedBody,
 	}
 
 	if size > 0 {
 		input.ContentLength = aws.Int64(size)
 	}
 
-	output, err := b.client.UploadPart(ctx, input)
+	// Use UNSIGNED-PAYLOAD and disable retries for streaming compatibility.
+	output, err := b.client.UploadPart(ctx, input, func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware)
+		o.RetryMaxAttempts = 1 // Disable retries - stream is not seekable
+	})
 	if err != nil {
 		return "", err
 	}
