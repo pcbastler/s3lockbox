@@ -1,0 +1,237 @@
+name: Update Changelog
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  update-changelog:
+    runs-on: ubuntu-latest
+    # Skip if this is an automated changelog commit
+    if: "!startsWith(github.event.head_commit.message, '[changelog]')"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Analyze changes
+        id: analyze
+        run: |
+          # Find the last changelog commit
+          LAST_CHANGELOG=$(git log --oneline --grep='\[changelog\]' -1 --format='%H' 2>/dev/null || echo "")
+
+          if [ -n "$LAST_CHANGELOG" ]; then
+            BASE="$LAST_CHANGELOG"
+          else
+            # Fallback: use first commit or limit to recent history
+            BASE=$(git rev-list --max-parents=0 HEAD 2>/dev/null | head -1)
+            if [ -z "$BASE" ]; then
+              BASE="HEAD~20"
+            fi
+          fi
+
+          # Get commits excluding changelog updates
+          COMMITS=$(git log --oneline $BASE..HEAD --grep='\[changelog\]' --invert-grep 2>/dev/null || git log --oneline -20)
+
+          if [ -z "$COMMITS" ]; then
+            echo "No new commits to process"
+            echo "skip=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
+
+          echo "skip=false" >> $GITHUB_OUTPUT
+
+          # Save for later steps
+          git log --oneline $BASE..HEAD --grep='\[changelog\]' --invert-grep > /tmp/commits.txt 2>/dev/null || git log --oneline -20 > /tmp/commits.txt
+          git diff $BASE..HEAD --stat > /tmp/diff_stat.txt 2>/dev/null || echo "No diff stats available" > /tmp/diff_stat.txt
+          git diff $BASE..HEAD --no-color 2>/dev/null | head -c 50000 > /tmp/diff_detail.txt || echo "No diff details available" > /tmp/diff_detail.txt
+
+          echo "Commits to process:"
+          cat /tmp/commits.txt
+
+      - name: Generate changelog with AI
+        if: steps.analyze.outputs.skip != 'true'
+        id: generate
+        env:
+          AI_ENDPOINT: ${{ secrets.AI_REVIWER_ENDPOINT }}
+          AI_KEY: ${{ secrets.AI_REVIWER_KEY }}
+        run: |
+          COMMITS=$(cat /tmp/commits.txt)
+          DIFF_STAT=$(cat /tmp/diff_stat.txt)
+          DIFF_DETAIL=$(cat /tmp/diff_detail.txt)
+          CURRENT_CHANGELOG=$(head -100 CHANGELOG.md)
+
+          PROMPT="You are a changelog generator for S3 Lockbox, a Go-based encrypted S3 proxy.
+
+          TASK: Analyze the git changes and generate changelog entries for the [Unreleased] section.
+
+          CURRENT CHANGELOG STYLE (first 100 lines for reference):
+          ${CURRENT_CHANGELOG}
+
+          RECENT COMMITS:
+          ${COMMITS}
+
+          DIFF STATISTICS:
+          ${DIFF_STAT}
+
+          DETAILED CHANGES (truncated):
+          ${DIFF_DETAIL}
+
+          INSTRUCTIONS:
+          1. Generate human-readable changelog entries (NOT copy-paste of commit messages)
+          2. Focus on user-facing changes and their impact
+          3. Use present tense (\"Add\", \"Fix\", \"Change\")
+          4. Be concise but descriptive
+          5. Group related changes into single entries where appropriate
+
+          CATEGORIZATION RULES:
+          - **Added**: New features, new commands, new capabilities
+          - **Changed**: Modifications to existing behavior, refactoring, dependency updates
+          - **Fixed**: Bug fixes, error corrections, edge case handling
+
+          OUTPUT FORMAT:
+          Return ONLY the new entries, formatted exactly like this:
+
+          ### Added
+          - Entry here
+
+          ### Changed
+          - Entry here
+
+          ### Fixed
+          - Entry here
+
+          RULES:
+          - Only include sections that have entries
+          - If changes are purely internal (CI/CD, tests, minor docs) with no user impact, return exactly: NO_CHANGES
+          - Each entry starts with \"- \"
+          - Use **bold** sparingly for key terms
+          - Match the existing changelog style
+
+          IMPORTANT: Output ONLY the raw content. Do NOT use markdown code blocks (no \`\`\`markdown or \`\`\`). The output will be used directly."
+
+          ESCAPED_PROMPT=$(echo "$PROMPT" | jq -Rs .)
+
+          RESPONSE=$(curl -s "${AI_ENDPOINT}/chat/completions" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${AI_KEY}" \
+            -d "{
+              \"model\": \"gpt-4o\",
+              \"messages\": [{\"role\": \"user\", \"content\": $ESCAPED_PROMPT}],
+              \"temperature\": 0.3
+            }")
+
+          ENTRIES=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // ""')
+
+          echo "AI Response:"
+          echo "$ENTRIES"
+
+          if [ -z "$ENTRIES" ] || [ "$ENTRIES" = "NO_CHANGES" ] || echo "$ENTRIES" | grep -q "^NO_CHANGES"; then
+            echo "No user-facing changes detected"
+            echo "skip=true" >> $GITHUB_OUTPUT
+          else
+            echo "$ENTRIES" > /tmp/new_entries.txt
+            echo "skip=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Update CHANGELOG.md
+        if: steps.analyze.outputs.skip != 'true' && steps.generate.outputs.skip != 'true'
+        run: |
+          python3 << 'PYTHON_SCRIPT'
+          import re
+
+          with open('CHANGELOG.md', 'r') as f:
+              content = f.read()
+
+          with open('/tmp/new_entries.txt', 'r') as f:
+              new_entries = f.read().strip()
+
+          # Parse new entries by section
+          sections = {'Added': [], 'Changed': [], 'Fixed': []}
+          current_section = None
+          for line in new_entries.split('\n'):
+              line = line.strip()
+              if line.startswith('### '):
+                  current_section = line[4:].strip()
+              elif line.startswith('- ') and current_section:
+                  if current_section in sections:
+                      sections[current_section].append(line)
+
+          # Check if there are any entries
+          total_entries = sum(len(v) for v in sections.values())
+          if total_entries == 0:
+              print("No entries to add")
+              exit(0)
+
+          # Find [Unreleased] section boundaries
+          unreleased_match = re.search(r'(## \[Unreleased\].*?)(?=\n---|\n## \[|$)', content, re.DOTALL)
+          if not unreleased_match:
+              print("ERROR: [Unreleased] section not found")
+              exit(1)
+
+          unreleased_content = unreleased_match.group(1)
+          unreleased_start = unreleased_match.start()
+          unreleased_end = unreleased_match.end()
+
+          # For each section, insert new entries
+          for section_name, entries in sections.items():
+              if not entries:
+                  continue
+
+              section_pattern = rf'(### {section_name}\n)'
+              section_match = re.search(section_pattern, unreleased_content)
+
+              if section_match:
+                  # Insert after section header
+                  insert_point = section_match.end()
+                  entries_text = '\n'.join(entries) + '\n'
+                  unreleased_content = (
+                      unreleased_content[:insert_point] +
+                      entries_text +
+                      unreleased_content[insert_point:]
+                  )
+              else:
+                  # Section doesn't exist, add it after the [Unreleased] header line
+                  header_end = unreleased_content.find('\n') + 1
+                  entries_text = f'\n### {section_name}\n' + '\n'.join(entries) + '\n'
+                  unreleased_content = (
+                      unreleased_content[:header_end] +
+                      entries_text +
+                      unreleased_content[header_end:]
+                  )
+
+          # Reconstruct full content
+          updated = content[:unreleased_start] + unreleased_content + content[unreleased_end:]
+
+          with open('CHANGELOG.md', 'w') as f:
+              f.write(updated)
+
+          print("CHANGELOG.md updated successfully")
+          print(f"Added {total_entries} entries")
+          PYTHON_SCRIPT
+
+          echo "Updated CHANGELOG.md:"
+          head -60 CHANGELOG.md
+
+      - name: Commit and push
+        if: steps.analyze.outputs.skip != 'true' && steps.generate.outputs.skip != 'true'
+        run: |
+          git config user.name "Changelog Bot"
+          git config user.email "changelog-bot@az-mail.org"
+
+          git add CHANGELOG.md
+
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+
+          git commit -m "[changelog] Auto-update changelog entries
+
+          Automated changelog update based on recent commits."
+
+          git push
+          echo "Changelog updated and pushed successfully"

@@ -78,7 +78,7 @@ jobs:
           3. Note any breaking changes if apparent
           4. Keep it concise but informative
 
-          Output only the release notes markdown, nothing else."
+          IMPORTANT: Output ONLY the raw release notes content. Do NOT wrap the output in markdown code blocks (no \`\`\`markdown or \`\`\` delimiters). The output will be used directly as release notes."
 
           # Escape the prompt for JSON
           ESCAPED_PROMPT=$(echo "$PROMPT" | jq -Rs .)
