@@ -1,10 +1,14 @@
 # S3 Lockbox
 
+S3 Lockbox is an on-premises encrypting proxy for S3-compatible storage services.
+
 ## The Problem
 
 Cloud storage providers can access your data. Even with server-side encryption (SSE), the provider holds the keys and can decrypt your files at any time - for maintenance, legal requests, or in case of a breach. Your sensitive data is only as secure as you trust your provider to be.
 
-**S3 Lockbox solves this by encrypting everything before it leaves your infrastructure:**
+## The Solution
+
+**S3 Lockbox encrypts everything before it leaves your infrastructure:**
 
 - The storage provider sees only encrypted blobs with random-looking names
 - Even if the provider is compromised, your data remains unreadable
