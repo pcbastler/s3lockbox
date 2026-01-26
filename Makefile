@@ -1,10 +1,11 @@
-.PHONY: build build-cli test clean run deps lint container test-s3-compat test-s3-all generate-keyset \
+.PHONY: build build-cli build-decrypt test clean run deps lint container test-s3-compat test-s3-all generate-keyset \
 	test-integration test-integration-minio test-integration-parallel test-integration-setup \
 	test-integration-suite test-integration-config test-integration-build test-integration-clean
 
 # Binary names
 BINARY=s3proxy
 CLI_BINARY=s3lockbox
+DECRYPT_BINARY=s3lockbox-decrypt
 
 # Container settings
 IMAGE_NAME=s3lockbox
@@ -48,6 +49,20 @@ build-all:
 	GOOS=darwin GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-darwin-amd64 ./cmd/s3lockbox
 	GOOS=darwin GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-darwin-arm64 ./cmd/s3lockbox
 	GOOS=windows GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-windows-amd64.exe ./cmd/s3lockbox
+
+# Build the decrypt-only CLI tool
+build-decrypt:
+	@mkdir -p $(BUILD_DIR)
+	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(DECRYPT_BINARY) ./cmd/s3lockbox-decrypt
+
+# Build decrypt-only CLI for multiple platforms
+build-all-decrypt:
+	@mkdir -p $(BUILD_DIR)
+	GOOS=linux GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(DECRYPT_BINARY)-linux-amd64 ./cmd/s3lockbox-decrypt
+	GOOS=linux GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(DECRYPT_BINARY)-linux-arm64 ./cmd/s3lockbox-decrypt
+	GOOS=darwin GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(DECRYPT_BINARY)-darwin-amd64 ./cmd/s3lockbox-decrypt
+	GOOS=darwin GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(DECRYPT_BINARY)-darwin-arm64 ./cmd/s3lockbox-decrypt
+	GOOS=windows GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(DECRYPT_BINARY)-windows-amd64.exe ./cmd/s3lockbox-decrypt
 
 # Run tests
 test:
@@ -327,8 +342,10 @@ help:
 	@echo "Available targets:"
 	@echo "  build          - Build the s3proxy binary"
 	@echo "  build-cli      - Build the CLI tool (recommended)"
+	@echo "  build-decrypt  - Build the decrypt-only CLI tool"
 	@echo "  build-both     - Build both binaries"
 	@echo "  build-all      - Build CLI for all platforms"
+	@echo "  build-all-decrypt - Build decrypt-only CLI for all platforms"
 	@echo "  test           - Run tests"
 	@echo "  test-coverage  - Run tests with coverage report"
 	@echo "  test-s3-compat - Run S3 compatibility check with report (requires S3 env vars)"

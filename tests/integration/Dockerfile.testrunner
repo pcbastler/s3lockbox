@@ -8,12 +8,14 @@ RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=0 go build -o /s3lockbox ./cmd/s3lockbox
+RUN CGO_ENABLED=0 go build -o /s3lockbox-decrypt ./cmd/s3lockbox-decrypt
 
 # Stage 2: Test runner with AWS CLI
 FROM amazon/aws-cli:2.15.10
 
-# Copy s3lockbox CLI from builder
+# Copy s3lockbox CLI binaries from builder
 COPY --from=builder /s3lockbox /usr/local/bin/s3lockbox
+COPY --from=builder /s3lockbox-decrypt /usr/local/bin/s3lockbox-decrypt
 
 # Install additional tools
 RUN yum install -y \

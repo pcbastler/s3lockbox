@@ -32,6 +32,7 @@ declare -a TEST_SUITES=(
     "test-integrity.sh"
     "test-edge-cases.sh"
     "test-cli.sh"
+    "test-decrypt-standalone.sh"
 )
 
 # =============================================================================
@@ -118,6 +119,7 @@ run_single_test() {
         COPY-*) suite="test-copy.sh" ;;
         INT-*) suite="test-integrity.sh" ;;
         CLI-*) suite="test-cli.sh" ;;
+        DECRYPT-STANDALONE-*) suite="test-decrypt-standalone.sh" ;;
         *) log_error "Unknown test ID: $test_id"; return 1 ;;
     esac
 
