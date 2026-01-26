@@ -7,7 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **S3 streaming uploads**: Correct Content-Length handling for streaming uploads to S3.
+- **Tink segment size calculation**: Fix calculation for range requests to ensure accurate data retrieval.
+- **Upload-artifact version**: Resolve compatibility issues with Gitea by fixing the upload-artifact version.
+
+### Changed
+- **Configuration file relocation**: Move configuration files from `configs/` to `config/`.
+- **README restructuring**: Update README with an introductory sentence and improved structure.
+- **Security documentation**: Update SECURITY.md for clarity and completeness.
+
 ### Added
+- **AI-powered changelog workflow**: Automate changelog generation with AI assistance.
+- **User metadata support**: Allow custom user metadata (`x-amz-meta-*`) for S3 objects.
+- **ListBuckets API support**: Enable listing of available S3 buckets.
+- **Comprehensive integration test suite**: Introduce extensive integration tests for enhanced reliability.
+- **Integration test framework**: Implement Docker-based isolation for integration tests.
+- **Manual trigger for build and integration test workflows**: Allow manual execution of CI/CD workflows.
 - Orphaned multipart upload cleanup at startup and during operation
 
 ---
