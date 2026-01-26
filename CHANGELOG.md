@@ -13,11 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Upload-artifact version**: Resolve compatibility issues with Gitea by fixing the upload-artifact version.
 
 ### Changed
+- **Release workflow**: Enhance the release process with automatic updates to the CHANGELOG for new releases, ensuring consistent documentation of changes.
 - **Configuration file relocation**: Move configuration files from `configs/` to `config/`.
 - **README restructuring**: Update README with an introductory sentence and improved structure.
 - **Security documentation**: Update SECURITY.md for clarity and completeness.
 
 ### Added
+- **Standalone decrypt-only CLI tool**: Introduce `s3lockbox-decrypt`, a standalone command-line tool for decrypting files encrypted with S3 Lockbox, supporting both single file and recursive directory decryption.
+- **Automatic CHANGELOG release conversion**: Implement automatic conversion of [Unreleased] changes to a new version section during the release workflow.
 - **AI-powered changelog workflow**: Automate changelog generation with AI assistance.
 - **User metadata support**: Allow custom user metadata (`x-amz-meta-*`) for S3 objects.
 - **ListBuckets API support**: Enable listing of available S3 buckets.
