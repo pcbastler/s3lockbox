@@ -23,6 +23,79 @@ jobs:
         id: version
         run: echo "version=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
 
+      - name: Update CHANGELOG for release
+        run: |
+          VERSION=${{ steps.version.outputs.version }}
+          DATE=$(date +%Y-%m-%d)
+          VERSION_NUM=${VERSION#v}  # Remove 'v' prefix for changelog
+
+          python3 << PYTHON_SCRIPT
+          import re
+          from datetime import date
+
+          version = "${VERSION_NUM}"
+          release_date = "${DATE}"
+
+          with open('CHANGELOG.md', 'r') as f:
+              content = f.read()
+
+          # Replace [Unreleased] with the new version
+          content = re.sub(
+              r'## \[Unreleased\]',
+              f'## [Unreleased]\n\n---\n\n## [{version}] - {release_date}',
+              content,
+              count=1
+          )
+
+          # Update the Unreleased link at the bottom
+          content = re.sub(
+              r'\[Unreleased\]: (https://github\.com/[^/]+/[^/]+)/compare/v[\d.]+\.\.\.HEAD',
+              f'[Unreleased]: \\1/compare/v{version}...HEAD\n[{version}]: \\1/compare/v',
+              content
+          )
+
+          # If no previous version link pattern, add it
+          if f'[{version}]:' not in content:
+              # Find the links section and add the new version
+              lines = content.split('\n')
+              for i, line in enumerate(lines):
+                  if line.startswith('[Unreleased]:'):
+                      # Update unreleased link
+                      base_url = re.search(r'(https://github\.com/[^/]+/[^/]+)', line)
+                      if base_url:
+                          lines[i] = f'[Unreleased]: {base_url.group(1)}/compare/v{version}...HEAD'
+                          # Find previous version to link to
+                          prev_match = re.search(r'\[(\d+\.\d+\.\d+)\]:', '\n'.join(lines[i+1:i+3]))
+                          if prev_match:
+                              prev_ver = prev_match.group(1)
+                              lines.insert(i+1, f'[{version}]: {base_url.group(1)}/compare/v{prev_ver}...v{version}')
+                      break
+              content = '\n'.join(lines)
+
+          with open('CHANGELOG.md', 'w') as f:
+              f.write(content)
+
+          print(f"CHANGELOG.md updated for version {version}")
+          PYTHON_SCRIPT
+
+          echo "Updated CHANGELOG.md:"
+          head -40 CHANGELOG.md
+
+      - name: Commit CHANGELOG update
+        run: |
+          git config user.name "Release Bot"
+          git config user.email "release-bot@az-mail.org"
+
+          git add CHANGELOG.md
+
+          if git diff --staged --quiet; then
+            echo "No CHANGELOG changes to commit"
+          else
+            git commit -m "[release] [skip ci] Update CHANGELOG for ${{ steps.version.outputs.version }}"
+            git push origin HEAD:main
+            echo "CHANGELOG updated and pushed"
+          fi
+
       - name: Build binaries
         run: |
           VERSION=${{ steps.version.outputs.version }}
