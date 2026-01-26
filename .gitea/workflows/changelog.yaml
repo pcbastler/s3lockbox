@@ -229,7 +229,7 @@ jobs:
             exit 0
           fi
 
-          git commit -m "[changelog] Auto-update changelog entries
+          git commit -m "[changelog] [skip ci] Auto-update changelog entries
 
           Automated changelog update based on recent commits."
 
