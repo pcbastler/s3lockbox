@@ -99,7 +99,7 @@ The same password always generates the same keyset, enabling recovery without ba
 ### 3. Configure
 
 ```bash
-cp configs/config.example.yaml config.yaml
+cp config/config.example.yaml config.yaml
 # Edit config.yaml with your S3 backend settings
 ```
 
@@ -141,7 +141,7 @@ aws s3 ls s3://mybucket/documents/ --endpoint-url http://localhost:9000
 ### Docker
 
 ```bash
-cp .env.example .env
+cp config/.env.example .env
 # Edit .env with your settings
 docker-compose up -d
 ```
@@ -229,7 +229,7 @@ s3lockbox decrypt-prefix -c config.yaml "aB3xkL9m/"
 
 ## Configuration
 
-See [configs/config.example.yaml](configs/config.example.yaml) for all options.
+See [config/config.example.yaml](config/config.example.yaml) for all options.
 
 ### Environment Variables
 
