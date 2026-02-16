@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Upload-artifact version**: Resolve compatibility issues with Gitea by fixing the upload-artifact version.
 
 ### Changed
+- **README disclaimer**: Add a critical bug warning to the README, advising against using the software in production due to potential data corruption issues.
 - **Release workflow**: Enhance the release process with automatic updates to the CHANGELOG for new releases, ensuring consistent documentation of changes.
 - **Configuration file relocation**: Move configuration files from `configs/` to `config/`.
 - **README restructuring**: Update README with an introductory sentence and improved structure.
