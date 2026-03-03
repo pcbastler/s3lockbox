@@ -98,11 +98,12 @@ func ParseTinkHeader(r io.Reader) (*TinkHeader, error) {
 	}
 	totalHeaderSize := int(lenBuf[0])
 
-	// Validate: total size must accommodate salt + nonce_prefix + the length byte itself
-	contentLen := totalHeaderSize - 1
-	if contentLen < TinkSaltSize+TinkNoncePrefixSize {
-		return nil, fmt.Errorf("invalid header length: %d", totalHeaderSize)
+	// Validate: header[0] must be exactly 40 (= 1 + 32 salt + 7 nonce prefix).
+	// This matches what Tink's own encrypting writer produces.
+	if totalHeaderSize != 1+TinkSaltSize+TinkNoncePrefixSize {
+		return nil, fmt.Errorf("unexpected header length: %d, expected %d", totalHeaderSize, 1+TinkSaltSize+TinkNoncePrefixSize)
 	}
+	contentLen := totalHeaderSize - 1
 
 	// Read remaining header content (totalHeaderSize - 1 bytes already read)
 	headerContent := make([]byte, contentLen)
@@ -471,9 +472,11 @@ func (t *TinkContentEncryptor) DecryptRangeFromReaderAt(
 		return nil, fmt.Errorf("read header: %w", err)
 	}
 
+	// NOTE: header[0] = 40 (total size incl. itself). Verified against Tink source + empirical test.
+	// Some external docs incorrectly describe this as 39 (content only). See SECURITY.md.
 	headerLen := int(headerBuf[0])
-	if headerLen < TinkSaltSize+TinkNoncePrefixSize {
-		return nil, fmt.Errorf("invalid header length: %d", headerLen)
+	if headerLen != 1+TinkSaltSize+TinkNoncePrefixSize {
+		return nil, fmt.Errorf("unexpected header length: %d, expected %d", headerLen, 1+TinkSaltSize+TinkNoncePrefixSize)
 	}
 
 	salt := headerBuf[1 : 1+TinkSaltSize]

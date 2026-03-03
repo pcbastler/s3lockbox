@@ -26,9 +26,6 @@ type TinkMultipartState struct {
 	// State tracking
 	SegmentIndex  uint32 // Current segment counter for nonce generation
 	HeaderWritten bool   // Whether the 40-byte Tink header has been written
-
-	// Plaintext buffering for segment alignment
-	PendingPlain []byte // Partial segment data (< 4KB)
 }
 
 // NewTinkMultipartState creates a new TinkMultipartState.
@@ -68,51 +65,10 @@ func (s *TinkMultipartState) InitializeForEncryption(masterKey, aad []byte) erro
 	return nil
 }
 
-// InitFromFirstPart extracts Salt and NoncePrefix from already-encrypted data.
-// This is called when the first part was encrypted using Tink's streaming AEAD,
-// and we need to continue with manual segment encryption for subsequent parts.
-func (s *TinkMultipartState) InitFromFirstPart(encryptedData, masterKey, aad []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if len(encryptedData) < types.TinkHeaderSize {
-		return errors.New("encrypted data too short for Tink header")
-	}
-
-	// Parse Tink header: [1 byte length][32 byte salt][7 byte nonce prefix]
-	headerLen := int(encryptedData[0])
-	if headerLen < types.TinkSaltSize+types.TinkNoncePrefixSize {
-		return errors.New("invalid Tink header length")
-	}
-
-	// Extract salt
-	s.Salt = make([]byte, types.TinkSaltSize)
-	copy(s.Salt, encryptedData[1:1+types.TinkSaltSize])
-
-	// Extract nonce prefix
-	s.NoncePrefix = make([]byte, types.TinkNoncePrefixSize)
-	copy(s.NoncePrefix, encryptedData[1+types.TinkSaltSize:1+types.TinkSaltSize+types.TinkNoncePrefixSize])
-
-	// Derive encryption key
-	derivedKey, err := crypto.DeriveSegmentKey(masterKey, s.Salt, aad)
-	if err != nil {
-		return err
-	}
-	s.DerivedKey = derivedKey
-	s.AAD = aad
-	s.HeaderWritten = true
-
-	// Calculate how many segments were in the first encrypted data
-	// Header + encrypted segments
-	dataSize := len(encryptedData) - types.TinkHeaderSize
-	encSegmentSize := types.TinkEncryptedSegmentSize
-	s.SegmentIndex = uint32((dataSize + encSegmentSize - 1) / encSegmentSize)
-
-	return nil
-}
-
 // BuildHeader creates the 40-byte Tink streaming header.
-// Format: [1 byte length = 39][32 byte salt][7 byte nonce prefix]
+// Format: [1 byte total_header_size = 40][32 byte salt][7 byte nonce prefix]
+// NOTE: header[0] = 40 (total size incl. itself). Verified against Tink source + empirical test.
+// Some external docs incorrectly describe this as 39 (content only). See SECURITY.md.
 func (s *TinkMultipartState) BuildHeader() []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()

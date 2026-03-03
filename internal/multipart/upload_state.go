@@ -1,11 +1,14 @@
 package multipart
 
 import (
+	"sync"
 	"time"
 )
 
 // UploadState tracks the state of a single multipart upload.
 type UploadState struct {
+	mu sync.Mutex // Guards all mutable fields during concurrent UploadPart calls
+
 	UploadID       string
 	EncKey         string // Encrypted S3 key
 	Bucket         string
@@ -19,7 +22,6 @@ type UploadState struct {
 	// S3 part tracking
 	NextS3PartNum int            // Next part number to use when uploading to S3
 	RealParts     map[int]string // S3 part number -> ETag (only for actually uploaded parts)
-	HeaderWritten bool           // Whether the encryption header has been written to S3
 
 	// Tink-specific state for Streaming AEAD
 	TinkState *TinkMultipartState

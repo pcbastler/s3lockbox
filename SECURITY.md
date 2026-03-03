@@ -135,6 +135,30 @@ Each file is encrypted using Tink's AES-256-GCM-HKDF Streaming AEAD:
 - **Nonce structure**: 7-byte prefix + 4-byte counter + 1-byte last flag
 - **Random salt**: 32 bytes per file (prevents rainbow tables)
 
+#### Tink Streaming Header Format
+
+The first byte of the Tink streaming header (`header[0]`) is the **total header size including itself** = 40. This was verified empirically against Tink's own `NewEncryptingWriter` and the Tink Go source (`headerLen = 1 + noncePrefixSize + keySize`).
+
+| Byte(s) | Field | Size | Value |
+|---------|-------|------|-------|
+| 0 | Total header size (incl. this byte) | 1 | **40** |
+| 1–32 | HKDF salt | 32 | random |
+| 33–39 | Nonce prefix | 7 | random |
+
+**Caution:** Some external documentation describes `header[0]` as 39 (content length excluding the length byte). This is incorrect. Tink's decrypting reader rejects any value other than 40.
+
+#### Tink Segment Layout
+
+The first segment has reduced plaintext capacity because the header occupies space within the first ciphertext segment boundary:
+
+| Segment | Plaintext capacity | Ciphertext size |
+|---------|--------------------|-----------------|
+| First (seg 0) | 4040 bytes (= 4080 − 40 header) | 4056 bytes (+ 16 tag) |
+| Normal (seg 1+) | 4080 bytes | 4096 bytes (+ 16 tag) |
+| Last | ≤ 4080 bytes | ≤ 4096 bytes (+ 16 tag) |
+
+This ensures that `header (40) + first ciphertext segment (4056) = 4096`, aligning to the ciphertext segment size boundary.
+
 ### Path Encryption
 
 Paths are encrypted segment-by-segment to enable prefix matching:

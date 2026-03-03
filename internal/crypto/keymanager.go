@@ -80,10 +80,10 @@ func NewKeyManager(cfg KeyManagerConfig) (*KeyManager, error) {
 		return nil, fmt.Errorf("load keyset: %w", err)
 	}
 
-	// Extract the raw AES key from the Tink keyset protobuf.
+	// Extract the raw AES key from the loaded handle.
 	// This is the same key that Tink's StreamingAEAD uses internally,
 	// ensuring manual segment operations (range decrypt, multipart) are compatible.
-	rawKey, err := extractRawKeyMaterial(cfg.KeysetPath)
+	rawKey, err := extractRawKeyFromHandle(handle)
 	if err != nil {
 		return nil, fmt.Errorf("extract key material: %w", err)
 	}
@@ -208,19 +208,20 @@ func loadKEK(kekPath string) (*keyset.Handle, error) {
 	return insecurecleartextkeyset.Read(keyset.NewJSONReader(f))
 }
 
-// extractRawKeyMaterial extracts the raw AES key from the primary key in a Tink keyset file.
-// The keyset's key value is a base64-encoded protobuf (AesGcmHkdfStreamingKey) where
+// extractRawKeyFromHandle extracts the raw AES key from the primary key in a loaded keyset handle.
+// Works regardless of how the keyset was loaded (cleartext or KEK-encrypted).
+// The key value is a base64-encoded protobuf (AesGcmHkdfStreamingKey) where
 // field 3 (key_value) contains the actual 32-byte AES key that Tink uses internally.
-func extractRawKeyMaterial(keysetPath string) ([]byte, error) {
-	// Load as envelope (handles both formats)
-	envelope, err := LoadKeysetEnvelope(keysetPath)
-	if err != nil {
-		return nil, fmt.Errorf("load keyset envelope: %w", err)
+func extractRawKeyFromHandle(handle *keyset.Handle) ([]byte, error) {
+	// Serialize the (decrypted) handle to JSON to access key material
+	var buf bytes.Buffer
+	if err := insecurecleartextkeyset.Write(handle, keyset.NewJSONWriter(&buf)); err != nil {
+		return nil, fmt.Errorf("serialize keyset: %w", err)
 	}
 
-	// Parse the JSON keyset from envelope
+	// Parse the JSON keyset
 	var ks keysetJSON
-	if err := json.Unmarshal(envelope.Keyset, &ks); err != nil {
+	if err := json.Unmarshal(buf.Bytes(), &ks); err != nil {
 		return nil, fmt.Errorf("parse keyset json: %w", err)
 	}
 

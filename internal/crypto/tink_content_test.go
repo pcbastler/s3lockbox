@@ -25,13 +25,13 @@ func newTestTinkEncryptor(t *testing.T) *TinkContentEncryptor {
 	if err != nil {
 		t.Fatalf("streamingaead.New failed: %v", err)
 	}
-	rawKey := extractRawKeyFromHandle(t, handle)
+	rawKey := testExtractRawKey(t, handle)
 	return NewTinkContentEncryptor(saead, rawKey, types.TinkSegmentSize)
 }
 
-// extractRawKeyFromHandle extracts the actual AES key from a Tink keyset handle.
+// testExtractRawKey extracts the actual AES key from a Tink keyset handle.
 // This ensures the masterKey passed to TinkContentEncryptor matches what Tink uses internally.
-func extractRawKeyFromHandle(t *testing.T, handle *keyset.Handle) []byte {
+func testExtractRawKey(t *testing.T, handle *keyset.Handle) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := insecurecleartextkeyset.Write(handle, keyset.NewJSONWriter(&buf)); err != nil {

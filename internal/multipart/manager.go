@@ -144,7 +144,7 @@ func (m *Manager) UploadPart(ctx context.Context, bucket, key, uploadID string, 
 		m.registry.Create(state)
 	}
 
-	// Read all plaintext
+	// Read all plaintext (outside lock — I/O can be slow)
 	allPlain, err := io.ReadAll(body)
 	if err != nil {
 		return "", fmt.Errorf("read part data: %w", err)
@@ -152,8 +152,12 @@ func (m *Manager) UploadPart(ctx context.Context, bucket, key, uploadID string, 
 
 	slog.Info("upload part received", "bucket", bucket, "upload_id", uploadID, "part", partNum, "size", len(allPlain))
 
-	// Generate client-facing ETag
+	// Generate client-facing ETag (deterministic, no state needed)
 	clientETag := state.Buffer.GenerateClientETag(allPlain)
+
+	// Lock state for mutation
+	state.mu.Lock()
+	defer state.mu.Unlock()
 
 	// Check if this part can be processed immediately
 	if !state.Buffer.AddPart(partNum, allPlain) {
@@ -184,7 +188,6 @@ func (m *Manager) makeEncryptFunc(state *UploadState, isFlush bool) func([]byte)
 			header := state.TinkState.BuildHeader()
 			encrypted = append(encrypted, header...)
 			state.TinkState.HeaderWritten = true
-			state.HeaderWritten = true
 
 			// First segment (reduced plaintext capacity)
 			segLen := firstSegPlainSize
@@ -263,6 +266,12 @@ func (m *Manager) Complete(ctx context.Context, bucket, key, uploadID string, pa
 		if err != nil {
 			return err
 		}
+	}
+
+	// Lock state to prevent races with in-flight UploadPart calls
+	if state != nil {
+		state.mu.Lock()
+		defer state.mu.Unlock()
 	}
 
 	// Build real parts list

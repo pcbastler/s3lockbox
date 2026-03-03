@@ -82,7 +82,7 @@ func (b *ChunkBuffer) ProcessParts(partNum int, plaintext []byte, encryptFunc fu
 
 		// Upload to S3 if we have accumulated enough encrypted data
 		if len(b.pendingEncrypted) >= b.minPartSize {
-			dataToUpload = b.pendingEncrypted
+			dataToUpload = append(dataToUpload, b.pendingEncrypted...)
 			b.pendingEncrypted = nil
 		}
 
