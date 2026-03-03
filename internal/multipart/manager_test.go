@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/tink-crypto/tink-go/v2/insecurecleartextkeyset"
 	"github.com/tink-crypto/tink-go/v2/keyset"
 	"github.com/tink-crypto/tink-go/v2/streamingaead"
 
@@ -60,11 +63,25 @@ func TestManager_SimpleMultipartUpload(t *testing.T) {
 		t.Fatalf("Complete failed: %v", err)
 	}
 
-	// Verify object exists in backend
+	// Verify object exists and can be decrypted
 	encKey, _ := manager.encryptor.EncryptPath("test/file.txt")
-	_, ok := mockBackend.GetRawObject(testBucket, encKey)
+	data, ok := mockBackend.GetRawObject(testBucket, encKey)
 	if !ok {
-		t.Error("object not found in backend after complete")
+		t.Fatal("object not found in backend after complete")
+	}
+
+	decReader, err := manager.encryptor.DecryptReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("DecryptReader failed: %v", err)
+	}
+	decrypted, err := io.ReadAll(decReader)
+	if err != nil {
+		t.Fatalf("decrypt failed: %v", err)
+	}
+
+	expected := append(part1Data, part2Data...)
+	if !bytes.Equal(decrypted, expected) {
+		t.Errorf("decrypted content mismatch: got %d bytes, want %d bytes", len(decrypted), len(expected))
 	}
 }
 
@@ -208,13 +225,6 @@ func TestManager_StopWithCleanup(t *testing.T) {
 
 // TestManager_LargeMultipartUpload tests uploading data spanning many Tink segments
 func TestManager_LargeMultipartUpload(t *testing.T) {
-	// TODO: Fix multipart encryption for multi-segment parts.
-	// Issue: When first part spans multiple segments, Tink streaming marks the last
-	// segment with isLast=true. Subsequent parts then fail because the stream was
-	// "closed". Need to use manual segment encryption for ALL parts, not just
-	// subsequent ones, to avoid this issue.
-	t.Skip("Multipart with multi-segment parts needs fix for isLast flag handling")
-
 	manager, mockBackend := newTestManager(t, 1024)
 	ctx := context.Background()
 
@@ -223,22 +233,11 @@ func TestManager_LargeMultipartUpload(t *testing.T) {
 		t.Fatalf("Create failed: %v", err)
 	}
 
-	// Create data spanning multiple 4KB segments
-	// 5 segments per part, 3 parts = 15 segments = 60KB
-	segmentSize := 4096
-	part1Data := make([]byte, segmentSize*5)
-	part2Data := make([]byte, segmentSize*5)
-	part3Data := make([]byte, segmentSize*5)
-
-	for i := range part1Data {
-		part1Data[i] = 'A'
-	}
-	for i := range part2Data {
-		part2Data[i] = 'B'
-	}
-	for i := range part3Data {
-		part3Data[i] = 'C'
-	}
+	// Create data spanning multiple segments (> 4KB each, 3 parts)
+	partSize := 20000
+	part1Data := bytes.Repeat([]byte("A"), partSize)
+	part2Data := bytes.Repeat([]byte("B"), partSize)
+	part3Data := bytes.Repeat([]byte("C"), partSize)
 
 	// Upload parts in order
 	etag1, err := manager.UploadPart(ctx, testBucket, "large/file.bin", uploadID, 1, bytes.NewReader(part1Data))
@@ -334,11 +333,8 @@ func TestManager_SingleSmallPart(t *testing.T) {
 	}
 }
 
-// TestManager_PartAtSegmentBoundary tests parts that align exactly with segment size
+// TestManager_PartAtSegmentBoundary tests parts that align with segment boundaries
 func TestManager_PartAtSegmentBoundary(t *testing.T) {
-	// TODO: Same issue as TestManager_LargeMultipartUpload - isLast flag problem
-	t.Skip("Multipart at segment boundary needs fix for isLast flag handling")
-
 	manager, mockBackend := newTestManager(t, 1024)
 	ctx := context.Background()
 
@@ -347,13 +343,19 @@ func TestManager_PartAtSegmentBoundary(t *testing.T) {
 		t.Fatalf("Create failed: %v", err)
 	}
 
-	// Parts exactly at segment boundaries (4KB each)
-	segmentSize := 4096
-	part1 := bytes.Repeat([]byte("X"), segmentSize)
-	part2 := bytes.Repeat([]byte("Y"), segmentSize)
+	// Parts near segment boundaries (using real segment size 4080)
+	part1 := bytes.Repeat([]byte("X"), types.TinkSegmentSize)
+	part2 := bytes.Repeat([]byte("Y"), types.TinkSegmentSize)
 
-	etag1, _ := manager.UploadPart(ctx, testBucket, "boundary/file.bin", uploadID, 1, bytes.NewReader(part1))
-	etag2, _ := manager.UploadPart(ctx, testBucket, "boundary/file.bin", uploadID, 2, bytes.NewReader(part2))
+	etag1, err := manager.UploadPart(ctx, testBucket, "boundary/file.bin", uploadID, 1, bytes.NewReader(part1))
+	if err != nil {
+		t.Fatalf("UploadPart 1 failed: %v", err)
+	}
+
+	etag2, err := manager.UploadPart(ctx, testBucket, "boundary/file.bin", uploadID, 2, bytes.NewReader(part2))
+	if err != nil {
+		t.Fatalf("UploadPart 2 failed: %v", err)
+	}
 
 	err = manager.Complete(ctx, testBucket, "boundary/file.bin", uploadID, []types.CompletedPart{
 		{PartNumber: 1, ETag: etag1},
@@ -387,9 +389,6 @@ func TestManager_PartAtSegmentBoundary(t *testing.T) {
 
 // TestManager_ManySmallParts tests uploading many small parts that combine into segments
 func TestManager_ManySmallParts(t *testing.T) {
-	// TODO: Same issue as TestManager_LargeMultipartUpload - isLast flag problem
-	t.Skip("Multipart with many parts needs fix for isLast flag handling")
-
 	manager, mockBackend := newTestManager(t, 1024)
 	ctx := context.Background()
 
@@ -590,30 +589,49 @@ func TestManager_RunStartupCleanup_NoOrphanCleaner(t *testing.T) {
 	manager.Stop()
 }
 
+// newTestManager creates a manager with properly matched keys for encrypt/decrypt.
+// Uses KeyManager to extract the real Tink key, ensuring manual segment encryption
+// is compatible with Tink streaming decryption.
 func newTestManager(t *testing.T, minPartSize int) (*Manager, *backend.MockS3Backend) {
 	t.Helper()
 
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i)
-	}
+	// Create a Tink keyset and write to temp file
+	tmpDir := t.TempDir()
+	keysetPath := filepath.Join(tmpDir, "keyset.json")
 
-	pathCrypto, _ := crypto.NewPathEncryptor(key)
-
-	// Create Tink keyset handle for Streaming AEAD
 	handle, err := keyset.NewHandle(streamingaead.AES256GCMHKDF4KBKeyTemplate())
 	if err != nil {
 		t.Fatalf("NewHandle failed: %v", err)
 	}
 
-	saead, err := streamingaead.New(handle)
+	f, err := os.Create(keysetPath)
 	if err != nil {
-		t.Fatalf("streamingaead.New failed: %v", err)
+		t.Fatalf("create keyset file: %v", err)
+	}
+	err = insecurecleartextkeyset.Write(handle, keyset.NewJSONWriter(f))
+	f.Close()
+	if err != nil {
+		t.Fatalf("write keyset: %v", err)
 	}
 
-	tinkCrypto := crypto.NewTinkContentEncryptor(saead, key, 4096)
+	// Load via KeyManager to get properly extracted raw key
+	km, err := crypto.NewKeyManager(crypto.KeyManagerConfig{KeysetPath: keysetPath})
+	if err != nil {
+		t.Fatalf("NewKeyManager failed: %v", err)
+	}
 
-	metaCrypto, _ := crypto.NewMetadataEncryptor(key)
+	pathCrypto, err := crypto.NewPathEncryptor(km.PathKey())
+	if err != nil {
+		t.Fatalf("NewPathEncryptor failed: %v", err)
+	}
+
+	tinkCrypto := crypto.NewTinkContentEncryptor(km.StreamingAEAD(), km.ContentKey(), km.SegmentSize())
+
+	metaCrypto, err := crypto.NewMetadataEncryptor(km.MetadataKey())
+	if err != nil {
+		t.Fatalf("NewMetadataEncryptor failed: %v", err)
+	}
+
 	encryptor := encryption.NewOrchestrator(pathCrypto, tinkCrypto, metaCrypto, nil)
 
 	mockBackend := backend.NewMockS3Backend()

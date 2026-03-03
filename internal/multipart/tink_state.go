@@ -4,14 +4,10 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
-	"io"
 	"sync"
 
-	"golang.org/x/crypto/hkdf"
-
+	"s3lockbox/internal/crypto"
 	"s3lockbox/internal/types"
 )
 
@@ -62,7 +58,7 @@ func (s *TinkMultipartState) InitializeForEncryption(masterKey, aad []byte) erro
 	}
 
 	// Derive encryption key using HKDF-SHA256
-	derivedKey, err := deriveSegmentKey(masterKey, s.Salt, aad)
+	derivedKey, err := crypto.DeriveSegmentKey(masterKey, s.Salt, aad)
 	if err != nil {
 		return err
 	}
@@ -98,7 +94,7 @@ func (s *TinkMultipartState) InitFromFirstPart(encryptedData, masterKey, aad []b
 	copy(s.NoncePrefix, encryptedData[1+types.TinkSaltSize:1+types.TinkSaltSize+types.TinkNoncePrefixSize])
 
 	// Derive encryption key
-	derivedKey, err := deriveSegmentKey(masterKey, s.Salt, aad)
+	derivedKey, err := crypto.DeriveSegmentKey(masterKey, s.Salt, aad)
 	if err != nil {
 		return err
 	}
@@ -122,7 +118,7 @@ func (s *TinkMultipartState) BuildHeader() []byte {
 	defer s.mu.Unlock()
 
 	header := make([]byte, types.TinkHeaderSize)
-	header[0] = byte(types.TinkSaltSize + types.TinkNoncePrefixSize) // 39
+	header[0] = byte(types.TinkHeaderSize) // 40 = total header size including this byte (matches Tink)
 	copy(header[1:1+types.TinkSaltSize], s.Salt)
 	copy(header[1+types.TinkSaltSize:], s.NoncePrefix)
 	return header
@@ -138,13 +134,8 @@ func (s *TinkMultipartState) EncryptSegment(plaintext []byte, isLast bool) ([]by
 		return nil, errors.New("TinkMultipartState not initialized")
 	}
 
-	// Build nonce: [7 byte prefix][4 byte counter LE][1 byte last flag]
-	nonce := make([]byte, 12)
-	copy(nonce[:types.TinkNoncePrefixSize], s.NoncePrefix)
-	binary.LittleEndian.PutUint32(nonce[types.TinkNoncePrefixSize:], s.SegmentIndex)
-	if isLast {
-		nonce[11] = 1
-	}
+	// Build nonce using shared implementation
+	nonce := crypto.BuildSegmentNonce(s.NoncePrefix, s.SegmentIndex, isLast)
 
 	// Create AES-GCM cipher
 	block, err := aes.NewCipher(s.DerivedKey)
@@ -178,13 +169,3 @@ func (s *TinkMultipartState) SetSegmentIndex(idx uint32) {
 	s.SegmentIndex = idx
 }
 
-// deriveSegmentKey derives the encryption key using HKDF-SHA256.
-// This matches the key derivation in crypto/tink_content.go.
-func deriveSegmentKey(masterKey, salt, aad []byte) ([]byte, error) {
-	hkdfReader := hkdf.New(sha256.New, masterKey, salt, aad)
-	derivedKey := make([]byte, 32) // AES-256 key size
-	if _, err := io.ReadFull(hkdfReader, derivedKey); err != nil {
-		return nil, err
-	}
-	return derivedKey, nil
-}

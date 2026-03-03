@@ -3,9 +3,12 @@ package crypto
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"io"
 	"testing"
 
+	"github.com/tink-crypto/tink-go/v2/insecurecleartextkeyset"
 	"github.com/tink-crypto/tink-go/v2/keyset"
 	"github.com/tink-crypto/tink-go/v2/streamingaead"
 
@@ -22,11 +25,37 @@ func newTestTinkEncryptor(t *testing.T) *TinkContentEncryptor {
 	if err != nil {
 		t.Fatalf("streamingaead.New failed: %v", err)
 	}
-	key := make([]byte, 32)
-	for i := range key {
-		key[i] = byte(i)
+	rawKey := extractRawKeyFromHandle(t, handle)
+	return NewTinkContentEncryptor(saead, rawKey, types.TinkSegmentSize)
+}
+
+// extractRawKeyFromHandle extracts the actual AES key from a Tink keyset handle.
+// This ensures the masterKey passed to TinkContentEncryptor matches what Tink uses internally.
+func extractRawKeyFromHandle(t *testing.T, handle *keyset.Handle) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := insecurecleartextkeyset.Write(handle, keyset.NewJSONWriter(&buf)); err != nil {
+		t.Fatalf("write keyset: %v", err)
 	}
-	return NewTinkContentEncryptor(saead, key, types.TinkSegmentSize)
+	var ks keysetJSON
+	if err := json.Unmarshal(buf.Bytes(), &ks); err != nil {
+		t.Fatalf("parse keyset: %v", err)
+	}
+	for _, key := range ks.Key {
+		if key.KeyID == ks.PrimaryKeyID {
+			protoBytes, err := base64.StdEncoding.DecodeString(key.KeyData.Value)
+			if err != nil {
+				t.Fatalf("decode key value: %v", err)
+			}
+			rawKey, err := extractKeyValueFromProto(protoBytes)
+			if err != nil {
+				t.Fatalf("extract key: %v", err)
+			}
+			return rawKey
+		}
+	}
+	t.Fatal("primary key not found in keyset")
+	return nil
 }
 
 // ==================== Basic Encrypt/Decrypt Tests ====================
@@ -253,17 +282,11 @@ func TestTinkContentEncryptor_SizeCalculations(t *testing.T) {
 			t.Fatalf("Encrypt failed for size %d: %v", plaintextSize, err)
 		}
 
-		// CalcEncryptedSize is an approximation. Verify it's within reasonable bounds.
-		// The actual encrypted size may vary slightly due to Tink's internal header format.
+		// CalcEncryptedSize should be exact now that first-segment sizing is correct.
 		actualSize := int64(len(ciphertext))
-		diff := actualSize - encryptedSize
-		if diff < 0 {
-			diff = -diff
-		}
-		// Allow up to 32 bytes difference (header variance)
-		if diff > 32 {
-			t.Errorf("CalcEncryptedSize(%d) = %d, actual = %d, diff = %d (> 32)",
-				plaintextSize, encryptedSize, actualSize, diff)
+		if actualSize != encryptedSize {
+			t.Errorf("CalcEncryptedSize(%d) = %d, actual = %d",
+				plaintextSize, encryptedSize, actualSize)
 		}
 	}
 }
@@ -323,12 +346,6 @@ func TestTinkContentEncryptor_RangeInfo(t *testing.T) {
 }
 
 func TestTinkContentEncryptor_DecryptRange(t *testing.T) {
-	// TODO: Range decryption requires matching key material between Tink keyset and masterKey.
-	// The test setup creates a fresh Tink keyset but passes a different key to TinkContentEncryptor.
-	// DecryptRangeFromReaderAt works correctly when used with a real KeyManager that extracts
-	// the actual key material from the keyset. This is tested in integration tests.
-	t.Skip("Range decrypt test requires real KeyManager with matching key material")
-
 	enc := newTestTinkEncryptor(t)
 
 	// Create test data spanning multiple segments
@@ -516,12 +533,15 @@ func TestTinkContentEncryptor_MasterKey(t *testing.T) {
 		t.Errorf("MasterKey should be 32 bytes, got %d", len(key))
 	}
 
-	// Verify it's the key we set
-	expected := make([]byte, 32)
-	for i := range expected {
-		expected[i] = byte(i)
+	// Verify it's not all zeros (should be a real key extracted from keyset)
+	allZero := true
+	for _, b := range key {
+		if b != 0 {
+			allZero = false
+			break
+		}
 	}
-	if !bytes.Equal(key, expected) {
-		t.Error("MasterKey doesn't match expected")
+	if allZero {
+		t.Error("MasterKey should not be all zeros")
 	}
 }

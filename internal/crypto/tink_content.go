@@ -88,22 +88,24 @@ type TinkHeader struct {
 }
 
 // ParseTinkHeader reads and parses a Tink streaming AEAD header.
-// The header format is: [1 byte length][salt][nonce_prefix]
+// The header format is: [1 byte total_header_size][salt][nonce_prefix]
+// The first byte is the total header size (including itself), which is 40 for AES-256-GCM-HKDF.
 func ParseTinkHeader(r io.Reader) (*TinkHeader, error) {
-	// Read header length (1 byte)
+	// Read header size byte (1 byte = total header size including this byte)
 	lenBuf := make([]byte, 1)
 	if _, err := io.ReadFull(r, lenBuf); err != nil {
 		return nil, fmt.Errorf("read header length: %w", err)
 	}
-	headerLen := int(lenBuf[0])
+	totalHeaderSize := int(lenBuf[0])
 
-	// Expected: salt (32 bytes) + nonce_prefix (7 bytes) = 39 bytes
-	if headerLen < TinkSaltSize+TinkNoncePrefixSize {
-		return nil, fmt.Errorf("invalid header length: %d", headerLen)
+	// Validate: total size must accommodate salt + nonce_prefix + the length byte itself
+	contentLen := totalHeaderSize - 1
+	if contentLen < TinkSaltSize+TinkNoncePrefixSize {
+		return nil, fmt.Errorf("invalid header length: %d", totalHeaderSize)
 	}
 
-	// Read header content
-	headerContent := make([]byte, headerLen)
+	// Read remaining header content (totalHeaderSize - 1 bytes already read)
+	headerContent := make([]byte, contentLen)
 	if _, err := io.ReadFull(r, headerContent); err != nil {
 		return nil, fmt.Errorf("read header content: %w", err)
 	}
@@ -111,7 +113,7 @@ func ParseTinkHeader(r io.Reader) (*TinkHeader, error) {
 	return &TinkHeader{
 		Salt:        headerContent[:TinkSaltSize],
 		NoncePrefix: headerContent[TinkSaltSize : TinkSaltSize+TinkNoncePrefixSize],
-		HeaderSize:  1 + headerLen,
+		HeaderSize:  totalHeaderSize,
 	}, nil
 }
 
@@ -127,13 +129,13 @@ func DeriveSegmentKey(masterKey, salt, aad []byte) ([]byte, error) {
 }
 
 // BuildSegmentNonce constructs the nonce for a specific segment.
-// Format: nonce_prefix (7 bytes) + segment_counter (4 bytes, little-endian) + last_segment_flag (1 byte)
+// Format: nonce_prefix (7 bytes) + segment_counter (4 bytes, big-endian) + last_segment_flag (1 byte)
 func BuildSegmentNonce(noncePrefix []byte, segmentIndex uint32, isLastSegment bool) []byte {
 	nonce := make([]byte, TinkNonceSize)
 	copy(nonce[:TinkNoncePrefixSize], noncePrefix)
 
-	// Segment counter in little-endian
-	binary.LittleEndian.PutUint32(nonce[TinkNoncePrefixSize:], segmentIndex)
+	// Segment counter in big-endian (matches Tink's noncebased implementation)
+	binary.BigEndian.PutUint32(nonce[TinkNoncePrefixSize:], segmentIndex)
 
 	// Last segment flag
 	if isLastSegment {
@@ -179,20 +181,45 @@ type RangeInfo struct {
 }
 
 // CalculateRangeInfo calculates which segments are needed for a plaintext range.
+//
+// Tink segment layout (AES-256-GCM-HKDF-4KB):
+//
+//	[header: 40 bytes][seg0: 4056 bytes][seg1: 4096 bytes][seg2: 4096 bytes]...
+//
+// The first segment is smaller (plaintext capacity = segmentSize - headerSize = 4040)
+// so that header + first segment ciphertext aligns to ciphertextSegmentSize (4096).
 func (t *TinkContentEncryptor) CalculateRangeInfo(plaintextStart, plaintextEnd, totalPlaintextSize int64) RangeInfo {
-	segmentSize := int64(t.segmentSize)
-	encSegmentSize := int64(t.EncryptedSegmentSize())
+	hdrSize := int64(tinkHeaderSize)
+	firstPlain := int64(t.segmentSize) - hdrSize // 4040
+	normalPlain := int64(t.segmentSize)          // 4080
+	firstEnc := firstPlain + TinkTagSize         // 4056
+	normalEnc := int64(t.EncryptedSegmentSize()) // 4096
 
-	startSegment := uint32(plaintextStart / segmentSize)
-	endSegment := uint32(plaintextEnd / segmentSize)
-	totalSegments := uint32((totalPlaintextSize + segmentSize - 1) / segmentSize)
+	// Map plaintext offset to (segment number, offset within segment)
+	ptToSeg := func(off int64) (uint32, int) {
+		if off < firstPlain {
+			return 0, int(off)
+		}
+		adj := off - firstPlain
+		return 1 + uint32(adj/normalPlain), int(adj % normalPlain)
+	}
 
-	startOffset := int(plaintextStart % segmentSize)
-	endOffset := int(plaintextEnd%segmentSize) + 1 // exclusive
+	startSegment, startOffset := ptToSeg(plaintextStart)
+	endSegment, endOff := ptToSeg(plaintextEnd)
+	endOffset := endOff + 1 // exclusive
 
-	// Calculate encrypted byte positions (relative to after header)
-	encryptedStart := int64(startSegment) * encSegmentSize
-	encryptedEnd := int64(endSegment+1) * encSegmentSize
+	// Total segments
+	var totalSegments uint32
+	if totalPlaintextSize <= firstPlain {
+		totalSegments = 1
+	} else {
+		remaining := totalPlaintextSize - firstPlain
+		totalSegments = 1 + uint32((remaining+normalPlain-1)/normalPlain)
+	}
+
+	// Encrypted byte positions (absolute, including header)
+	encryptedStart := hdrSize + segEncOffset(startSegment, firstEnc, normalEnc)
+	encryptedEnd := hdrSize + segEncOffset(endSegment+1, firstEnc, normalEnc)
 
 	return RangeInfo{
 		StartSegment:   startSegment,
@@ -205,48 +232,82 @@ func (t *TinkContentEncryptor) CalculateRangeInfo(plaintextStart, plaintextEnd, 
 	}
 }
 
-// CalcEncryptedSize calculates the total encrypted size including Tink header.
-// Tink streaming format: [header (40 bytes)] [segment1] [segment2] ... [last segment]
-// Each segment except the last is exactly EncryptedSegmentSize (4096) bytes.
-// The last segment is marked with a "last segment" flag and contains any remaining bytes.
-func (t *TinkContentEncryptor) CalcEncryptedSize(plaintextSize int64) int64 {
-	if plaintextSize == 0 {
-		// Empty file still has header + one empty segment with just the tag
-		return int64(1 + TinkSaltSize + TinkNoncePrefixSize + TinkTagSize)
+// tinkHeaderSize is the total Tink streaming header size: 1 byte length + 32 byte salt + 7 byte nonce prefix.
+const tinkHeaderSize = 1 + TinkSaltSize + TinkNoncePrefixSize // 40
+
+// segEncOffset returns the byte offset (relative to end of header) where a given segment starts.
+func segEncOffset(seg uint32, firstEncSize, normalEncSize int64) int64 {
+	if seg == 0 {
+		return 0
 	}
-
-	headerSize := int64(1 + TinkSaltSize + TinkNoncePrefixSize)
-	segSize := int64(t.segmentSize) // Plaintext per segment (4080 for 4KB template)
-
-	// Calculate number of full segments and remainder
-	numFullSegments := plaintextSize / segSize
-	remainder := plaintextSize % segSize
-
-	if remainder == 0 {
-		// Exact multiple: all segments are full, last one marked as final
-		return headerSize + numFullSegments*int64(t.EncryptedSegmentSize())
-	}
-
-	// Not exact multiple: full segments + 1 partial last segment
-	fullSegmentsSize := numFullSegments * int64(t.EncryptedSegmentSize())
-	lastSegmentCiphertext := remainder + TinkTagSize
-	return headerSize + fullSegmentsSize + lastSegmentCiphertext
+	return firstEncSize + int64(seg-1)*normalEncSize
 }
 
-// CalcPlaintextSize estimates plaintext size from encrypted size.
-// Note: This is approximate due to variable last segment size.
+// CalcEncryptedSize calculates the total encrypted size including Tink header.
+//
+// Tink streaming layout: [header (40 bytes)][seg0 (≤4056 bytes)][seg1 (≤4096 bytes)]...
+// The first segment has reduced plaintext capacity (segmentSize - headerSize = 4040 bytes)
+// so that header + first ciphertext segment align to ciphertextSegmentSize (4096 bytes).
+func (t *TinkContentEncryptor) CalcEncryptedSize(plaintextSize int64) int64 {
+	hdrSize := int64(tinkHeaderSize)
+	if plaintextSize == 0 {
+		// Empty file: header + empty last segment (just the GCM tag)
+		return hdrSize + TinkTagSize
+	}
+
+	firstPlain := int64(t.segmentSize) - hdrSize // 4040
+	normalPlain := int64(t.segmentSize)          // 4080
+	normalEnc := int64(t.EncryptedSegmentSize()) // 4096
+
+	if plaintextSize <= firstPlain {
+		// Fits in a single (first) segment
+		return hdrSize + plaintextSize + TinkTagSize
+	}
+
+	// First segment is full
+	result := hdrSize + firstPlain + TinkTagSize // header + first ciphertext segment
+
+	remaining := plaintextSize - firstPlain
+	fullNormal := remaining / normalPlain
+	lastBytes := remaining % normalPlain
+
+	if lastBytes == 0 {
+		// Exact fit into normal segments (last full segment gets isLast flag, same size)
+		result += fullNormal * normalEnc
+	} else {
+		// Full normal segments + partial last segment
+		result += fullNormal*normalEnc + lastBytes + TinkTagSize
+	}
+	return result
+}
+
+// CalcPlaintextSize calculates plaintext size from encrypted size.
 func (t *TinkContentEncryptor) CalcPlaintextSize(encryptedSize int64) int64 {
-	headerSize := int64(1 + TinkSaltSize + TinkNoncePrefixSize)
-	if encryptedSize <= headerSize {
+	hdrSize := int64(tinkHeaderSize)
+	if encryptedSize <= hdrSize {
 		return 0
 	}
 
-	dataSize := encryptedSize - headerSize
-	encSegmentSize := int64(t.EncryptedSegmentSize())
+	dataSize := encryptedSize - hdrSize
+	firstEnc := int64(t.segmentSize) - hdrSize + TinkTagSize // 4056
+	normalEnc := int64(t.EncryptedSegmentSize())             // 4096
 
-	// Estimate: assume all segments are full
-	numSegments := (dataSize + encSegmentSize - 1) / encSegmentSize
-	return numSegments*int64(t.segmentSize) - TinkTagSize
+	if dataSize <= firstEnc {
+		// Single (first) segment
+		return dataSize - TinkTagSize
+	}
+
+	result := int64(t.segmentSize) - hdrSize // first segment plaintext (4040)
+	remaining := dataSize - firstEnc
+
+	fullNormal := remaining / normalEnc
+	lastBytes := remaining % normalEnc
+
+	result += fullNormal * int64(t.segmentSize)
+	if lastBytes > TinkTagSize {
+		result += lastBytes - TinkTagSize
+	}
+	return result
 }
 
 // TinkRangeReader provides segment-based decryption for range requests.
@@ -343,14 +404,25 @@ func (r *TinkRangeReader) Read(p []byte) (int, error) {
 
 // decryptCurrentSegment reads and decrypts the current segment.
 func (r *TinkRangeReader) decryptCurrentSegment() ([]byte, error) {
-	encSegmentSize := r.segmentSize + TinkTagSize
+	normalEncSize := r.segmentSize + TinkTagSize   // 4096
+	firstPlainSize := r.segmentSize - r.headerSize // 4040
+	firstEncSize := firstPlainSize + TinkTagSize   // 4056
 	isLastSegment := r.currentSegment == r.totalSegments-1
 
-	// Calculate position in encrypted stream
-	offset := int64(r.headerSize) + int64(r.currentSegment)*int64(encSegmentSize)
+	// Calculate position and max size for this segment
+	var offset int64
+	var maxSegBytes int
+	if r.currentSegment == 0 {
+		offset = int64(r.headerSize)
+		maxSegBytes = firstEncSize
+	} else {
+		// Segment N (N≥1): header + firstEnc + (N-1) * normalEnc
+		offset = int64(r.headerSize) + int64(firstEncSize) + int64(r.currentSegment-1)*int64(normalEncSize)
+		maxSegBytes = normalEncSize
+	}
 
 	// Read encrypted segment
-	segmentBuf := make([]byte, encSegmentSize)
+	segmentBuf := make([]byte, maxSegBytes)
 	n, err := r.source.ReadAt(segmentBuf, offset)
 	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("read segment %d: %w", r.currentSegment, err)
@@ -406,7 +478,7 @@ func (t *TinkContentEncryptor) DecryptRangeFromReaderAt(
 
 	salt := headerBuf[1 : 1+TinkSaltSize]
 	noncePrefix := headerBuf[1+TinkSaltSize : 1+TinkSaltSize+TinkNoncePrefixSize]
-	headerSize := 1 + headerLen
+	headerSize := headerLen
 
 	// Derive encryption key
 	derivedKey, err := DeriveSegmentKey(t.masterKey, salt, aad)

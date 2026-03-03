@@ -19,13 +19,13 @@ import (
 	"github.com/tink-crypto/tink-go/v2/streamingaead"
 	"github.com/tink-crypto/tink-go/v2/tink"
 	"golang.org/x/crypto/hkdf"
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"s3lockbox/internal/types"
 )
 
 // Key derivation info strings - these MUST never change once deployed
 const (
-	ContentKeyInfoV2  = "s3lockbox-tink-content-v2"
 	PathKeyInfoV2     = "s3lockbox-tink-path-v2"
 	MetadataKeyInfoV2 = "s3lockbox-tink-metadata-v2"
 )
@@ -44,9 +44,12 @@ type KeyManager struct {
 	// Tink primitives
 	streamingAEAD tink.StreamingAEAD
 
-	// Derived raw keys for custom encryptors
-	// (used for path and metadata encryption which need specific formats)
-	contentKey  []byte
+	// Raw key material extracted from the Tink keyset.
+	// This is the actual AES-256 key that Tink's StreamingAEAD uses internally.
+	// Used directly for manual segment operations (range decrypt, multipart).
+	rawKey []byte
+
+	// HKDF-derived keys for path and metadata encryption (domain separation)
 	pathKey     []byte
 	metadataKey []byte
 
@@ -77,14 +80,17 @@ func NewKeyManager(cfg KeyManagerConfig) (*KeyManager, error) {
 		return nil, fmt.Errorf("load keyset: %w", err)
 	}
 
-	// Extract primary key material for HKDF derivation
-	masterKey, err := extractPrimaryKeyMaterial(cfg.KeysetPath)
+	// Extract the raw AES key from the Tink keyset protobuf.
+	// This is the same key that Tink's StreamingAEAD uses internally,
+	// ensuring manual segment operations (range decrypt, multipart) are compatible.
+	rawKey, err := extractRawKeyMaterial(cfg.KeysetPath)
 	if err != nil {
 		return nil, fmt.Errorf("extract key material: %w", err)
 	}
 
-	// Derive separate keys using HKDF
-	contentKey, pathKey, metadataKey, err := deriveKeysFromMaster(masterKey)
+	// Derive path and metadata keys via HKDF for domain separation.
+	// Content encryption uses rawKey directly (matches Tink's internal key).
+	pathKey, metadataKey, err := derivePathAndMetadataKeys(rawKey)
 	if err != nil {
 		return nil, fmt.Errorf("derive keys: %w", err)
 	}
@@ -98,7 +104,7 @@ func NewKeyManager(cfg KeyManagerConfig) (*KeyManager, error) {
 	return &KeyManager{
 		handle:        handle,
 		streamingAEAD: streamingPrimitive,
-		contentKey:    contentKey,
+		rawKey:        rawKey,
 		pathKey:       pathKey,
 		metadataKey:   metadataKey,
 		segmentSize:   cfg.SegmentSize,
@@ -110,9 +116,11 @@ func (km *KeyManager) StreamingAEAD() tink.StreamingAEAD {
 	return km.streamingAEAD
 }
 
-// ContentKey returns the derived content key for custom content encryption.
+// ContentKey returns the raw Tink key material for content encryption.
+// This is the same key that Tink's StreamingAEAD uses internally,
+// ensuring compatibility between Tink-based and manual segment operations.
 func (km *KeyManager) ContentKey() []byte {
-	return km.contentKey
+	return km.rawKey
 }
 
 // PathKey returns the derived path key for path encryption.
@@ -200,10 +208,10 @@ func loadKEK(kekPath string) (*keyset.Handle, error) {
 	return insecurecleartextkeyset.Read(keyset.NewJSONReader(f))
 }
 
-// extractPrimaryKeyMaterial extracts key material from the keyset file for HKDF derivation.
-// We read the JSON directly to get the key value, then hash it for consistent key material.
-// Supports both envelope format and plain Tink keyset JSON.
-func extractPrimaryKeyMaterial(keysetPath string) ([]byte, error) {
+// extractRawKeyMaterial extracts the raw AES key from the primary key in a Tink keyset file.
+// The keyset's key value is a base64-encoded protobuf (AesGcmHkdfStreamingKey) where
+// field 3 (key_value) contains the actual 32-byte AES key that Tink uses internally.
+func extractRawKeyMaterial(keysetPath string) ([]byte, error) {
 	// Load as envelope (handles both formats)
 	envelope, err := LoadKeysetEnvelope(keysetPath)
 	if err != nil {
@@ -219,14 +227,69 @@ func extractPrimaryKeyMaterial(keysetPath string) ([]byte, error) {
 	// Find primary key
 	for _, key := range ks.Key {
 		if key.KeyID == ks.PrimaryKeyID {
-			// Hash the key data value to get consistent 32-byte key material
-			// The value is base64-encoded protobuf containing the actual key
-			h := sha256.Sum256([]byte(key.KeyData.Value))
-			return h[:], nil
+			// Decode the base64 value to get the raw protobuf bytes
+			protoBytes, err := base64.StdEncoding.DecodeString(key.KeyData.Value)
+			if err != nil {
+				return nil, fmt.Errorf("decode key value: %w", err)
+			}
+
+			// Extract field 3 (key_value) from AesGcmHkdfStreamingKey protobuf
+			rawKey, err := extractKeyValueFromProto(protoBytes)
+			if err != nil {
+				return nil, fmt.Errorf("extract key from protobuf: %w", err)
+			}
+
+			if len(rawKey) != types.AES256KeySize {
+				return nil, fmt.Errorf("unexpected key size: got %d, want %d", len(rawKey), types.AES256KeySize)
+			}
+
+			return rawKey, nil
 		}
 	}
 
 	return nil, errors.New("primary key not found in keyset")
+}
+
+// extractKeyValueFromProto extracts the key_value field (field 3) from an
+// AesGcmHkdfStreamingKey protobuf. Uses protowire for robust field parsing.
+//
+// AesGcmHkdfStreamingKey proto structure:
+//
+//	field 1 (varint):          version (typically 0, may be omitted)
+//	field 2 (length-delimited): params (AesGcmHkdfStreamingParams)
+//	field 3 (length-delimited): key_value (the raw AES key bytes)
+func extractKeyValueFromProto(b []byte) ([]byte, error) {
+	for len(b) > 0 {
+		num, wtype, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			return nil, errors.New("invalid protobuf tag")
+		}
+		b = b[n:]
+
+		switch wtype {
+		case protowire.VarintType:
+			_, n = protowire.ConsumeVarint(b)
+			if n < 0 {
+				return nil, errors.New("invalid protobuf varint")
+			}
+		case protowire.BytesType:
+			val, n2 := protowire.ConsumeBytes(b)
+			if n2 < 0 {
+				return nil, errors.New("invalid protobuf bytes field")
+			}
+			if num == 3 { // key_value field
+				// Return a copy so we don't hold a reference to the original slice
+				result := make([]byte, len(val))
+				copy(result, val)
+				return result, nil
+			}
+			n = n2
+		default:
+			return nil, fmt.Errorf("unexpected protobuf wire type %d for field %d", wtype, num)
+		}
+		b = b[n:]
+	}
+	return nil, errors.New("key_value field (field 3) not found in protobuf")
 }
 
 // keysetJSON represents the JSON structure of a Tink keyset.
@@ -246,41 +309,36 @@ type keyEntryJSON struct {
 	OutputPrefixType string `json:"outputPrefixType"`
 }
 
-// deriveKeysFromMaster derives separate keys for content, path, and metadata using HKDF.
-func deriveKeysFromMaster(masterKey []byte) (contentKey, pathKey, metadataKey []byte, err error) {
-	if len(masterKey) < 16 {
-		return nil, nil, nil, errors.New("master key too short")
+// derivePathAndMetadataKeys derives separate keys for path and metadata encryption using HKDF.
+// Content encryption uses the raw Tink key directly (not HKDF-derived) to match
+// Tink's internal key derivation for segment operations.
+func derivePathAndMetadataKeys(rawKey []byte) (pathKey, metadataKey []byte, err error) {
+	if len(rawKey) < 16 {
+		return nil, nil, errors.New("raw key too short")
 	}
 
-	contentKey = make([]byte, types.AES256KeySize)
 	pathKey = make([]byte, types.AES256KeySize)
 	metadataKey = make([]byte, types.AES256KeySize)
 
-	// Derive content key
-	contentKDF := hkdf.New(sha256.New, masterKey, nil, []byte(ContentKeyInfoV2))
-	if _, err = io.ReadFull(contentKDF, contentKey); err != nil {
-		return nil, nil, nil, fmt.Errorf("derive content key: %w", err)
-	}
-
 	// Derive path key
-	pathKDF := hkdf.New(sha256.New, masterKey, nil, []byte(PathKeyInfoV2))
+	pathKDF := hkdf.New(sha256.New, rawKey, nil, []byte(PathKeyInfoV2))
 	if _, err = io.ReadFull(pathKDF, pathKey); err != nil {
-		return nil, nil, nil, fmt.Errorf("derive path key: %w", err)
+		return nil, nil, fmt.Errorf("derive path key: %w", err)
 	}
 
 	// Derive metadata key
-	metaKDF := hkdf.New(sha256.New, masterKey, nil, []byte(MetadataKeyInfoV2))
+	metaKDF := hkdf.New(sha256.New, rawKey, nil, []byte(MetadataKeyInfoV2))
 	if _, err = io.ReadFull(metaKDF, metadataKey); err != nil {
-		return nil, nil, nil, fmt.Errorf("derive metadata key: %w", err)
+		return nil, nil, fmt.Errorf("derive metadata key: %w", err)
 	}
 
-	return contentKey, pathKey, metadataKey, nil
+	return pathKey, metadataKey, nil
 }
 
 // Clear zeroes out sensitive key material.
 func (km *KeyManager) Clear() {
-	for i := range km.contentKey {
-		km.contentKey[i] = 0
+	for i := range km.rawKey {
+		km.rawKey[i] = 0
 	}
 	for i := range km.pathKey {
 		km.pathKey[i] = 0

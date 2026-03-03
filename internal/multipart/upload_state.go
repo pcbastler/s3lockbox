@@ -26,7 +26,8 @@ type UploadState struct {
 }
 
 // NewUploadState creates a new upload state.
-func NewUploadState(uploadID, encKey, bucket string, metadata map[string]string, segmentSize, minPartSize int) *UploadState {
+// firstSegmentSize is the plaintext capacity of the first Tink segment (segmentSize - headerSize).
+func NewUploadState(uploadID, encKey, bucket string, metadata map[string]string, segmentSize, firstSegmentSize, minPartSize int) *UploadState {
 	now := time.Now()
 	return &UploadState{
 		UploadID:       uploadID,
@@ -35,7 +36,7 @@ func NewUploadState(uploadID, encKey, bucket string, metadata map[string]string,
 		Metadata:       metadata,
 		CreatedAt:      now,
 		LastAccessedAt: now,
-		Buffer:         NewChunkBuffer(segmentSize, minPartSize),
+		Buffer:         NewChunkBuffer(segmentSize, firstSegmentSize, minPartSize),
 		RealParts:      make(map[int]string),
 		TinkState:      NewTinkMultipartState(),
 	}

@@ -315,11 +315,11 @@ func TestTinkMultipartState_MultipleSegmentsRoundTrip(t *testing.T) {
 	for i, ct := range ciphertexts {
 		nonce := make([]byte, 12)
 		copy(nonce[:7], state.NoncePrefix)
-		// Set counter (little-endian as per Tink format)
-		nonce[7] = byte(i)
-		nonce[8] = byte(i >> 8)
-		nonce[9] = byte(i >> 16)
-		nonce[10] = byte(i >> 24)
+		// Set counter (big-endian as per Tink noncebased format)
+		nonce[7] = byte(i >> 24)
+		nonce[8] = byte(i >> 16)
+		nonce[9] = byte(i >> 8)
+		nonce[10] = byte(i)
 		// Set last flag
 		if i == len(segments)-1 {
 			nonce[11] = 1
