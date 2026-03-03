@@ -37,29 +37,25 @@ jobs:
     needs: test
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     steps:
+      - name: Install git
+        run: apk add --no-cache git
+
       - name: Checkout
-        uses: actions/checkout@v4
+        run: |
+          git clone --depth 1 --branch ${{ github.ref_name }} \
+            https://git.apps.pcbastler.de/things/s3lockbox.git .
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        run: docker buildx create --use
 
       - name: Login to Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: git.apps.pcbastler.de
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
-
-      - name: Get short commit SHA
-        id: sha
-        run: echo "short=$(echo ${{ github.sha }} | cut -c1-7)" >> $GITHUB_OUTPUT
+        run: echo "${{ secrets.REGISTRY_PASSWORD }}" | docker login git.apps.pcbastler.de -u "${{ secrets.REGISTRY_USERNAME }}" --password-stdin
 
       - name: Build and push
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          push: true
-          tags: |
-            git.apps.pcbastler.de/things/s3lockbox:${{ steps.sha.outputs.short }}
-            git.apps.pcbastler.de/things/s3lockbox:${{ github.ref_name }}
-            git.apps.pcbastler.de/things/s3lockbox:latest
+        run: |
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          docker buildx build --push \
+            --tag git.apps.pcbastler.de/things/s3lockbox:${SHORT_SHA} \
+            --tag git.apps.pcbastler.de/things/s3lockbox:${{ github.ref_name }} \
+            --tag git.apps.pcbastler.de/things/s3lockbox:latest \
+            .
