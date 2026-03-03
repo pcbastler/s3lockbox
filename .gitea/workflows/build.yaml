@@ -33,6 +33,7 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    container: docker:cli
     needs: test
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     steps:
