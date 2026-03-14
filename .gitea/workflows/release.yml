@@ -1,0 +1,166 @@
+name: Create Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. v1.0.0)"
+        required: true
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        default: "false"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Get commit info
+        id: info
+        run: |
+          COMMIT_SHORT="$(git rev-parse --short HEAD)"
+          BUILD_TIME="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          echo "commit=${COMMIT_SHORT}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+
+          # Get the previous tag for changelog range
+          PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo '')"
+          if [ -n "$PREV_TAG" ]; then
+            echo "prev_tag=${PREV_TAG}" >> "$GITHUB_OUTPUT"
+            echo "log_range=${PREV_TAG}..HEAD" >> "$GITHUB_OUTPUT"
+          else
+            echo "prev_tag=" >> "$GITHUB_OUTPUT"
+            echo "log_range=HEAD" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cross-compile binaries
+        run: |
+          LDFLAGS="-s -w -X main.commit=${{ steps.info.outputs.commit }} -X main.buildTime=${{ steps.info.outputs.build_time }}"
+          mkdir -p dist
+
+          # s3lockbox CLI
+          GOOS=linux   GOARCH=amd64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-linux-amd64        ./cmd/s3lockbox
+          GOOS=linux   GOARCH=arm64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-linux-arm64        ./cmd/s3lockbox
+          GOOS=windows GOARCH=amd64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-windows-amd64.exe  ./cmd/s3lockbox
+          GOOS=windows GOARCH=arm64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-windows-arm64.exe  ./cmd/s3lockbox
+
+          # s3lockbox-decrypt CLI
+          GOOS=linux   GOARCH=amd64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-decrypt-linux-amd64        ./cmd/s3lockbox-decrypt
+          GOOS=linux   GOARCH=arm64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-decrypt-linux-arm64        ./cmd/s3lockbox-decrypt
+          GOOS=windows GOARCH=amd64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-decrypt-windows-amd64.exe  ./cmd/s3lockbox-decrypt
+          GOOS=windows GOARCH=arm64 go build -ldflags="$LDFLAGS" -o dist/s3lockbox-decrypt-windows-arm64.exe  ./cmd/s3lockbox-decrypt
+
+      - name: Create checksums
+        run: |
+          cd dist
+          sha256sum * > checksums-sha256.txt
+
+      - name: Generate commit log
+        id: changelog
+        run: |
+          if [ -n "${{ steps.info.outputs.prev_tag }}" ]; then
+            LOG="$(git log ${{ steps.info.outputs.log_range }} --pretty=format:'- %s (%h)' --no-merges)"
+          else
+            LOG="$(git log --pretty=format:'- %s (%h)' --no-merges -50)"
+          fi
+          # Save to file for AI prompt
+          echo "$LOG" > /tmp/commit_log.txt
+          echo "count=$(echo "$LOG" | wc -l)" >> "$GITHUB_OUTPUT"
+
+      - name: Generate AI release notes
+        id: release_notes
+        run: |
+          COMMIT_LOG="$(cat /tmp/commit_log.txt)"
+          VERSION="${{ github.event.inputs.version }}"
+
+          PROMPT="Generate release notes for version ${VERSION} of s3lockbox (an encrypting S3 proxy for secure file storage). The release notes should be clear and understandable for non-technical users. Use simple language, avoid jargon, and explain what changed from a user perspective (e.g. 'Files now upload faster' instead of 'Optimized multipart upload buffer size'). Group changes by category (New Features, Bug Fixes, Improvements). Only output the release notes in markdown, no extra commentary.\n\nCommit log:\n${COMMIT_LOG}"
+
+          RESPONSE=$(curl -s -X POST "${{ secrets.AI_API_URL }}" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${{ secrets.AI_API_KEY }}" \
+            -d "$(jq -n \
+              --arg model "${{ secrets.AI_MODEL }}" \
+              --arg prompt "$PROMPT" \
+              '{
+                model: $model,
+                messages: [{role: "user", content: $prompt}],
+                max_tokens: 2048,
+                temperature: 0.3
+              }')")
+
+          # Extract content from OpenAI-compatible response
+          NOTES=$(echo "$RESPONSE" | jq -r '.choices[0].message.content // empty')
+
+          if [ -z "$NOTES" ]; then
+            echo "::warning::AI release notes generation failed, using commit log as fallback"
+            NOTES="## Changes\n\n${COMMIT_LOG}"
+          fi
+
+          # Write to file to preserve formatting
+          echo "$NOTES" > /tmp/release_notes.md
+
+      - name: Create release
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          PRERELEASE="${{ github.event.inputs.prerelease }}"
+          NOTES="$(cat /tmp/release_notes.md)"
+
+          # Build gitea release create command
+          ARGS="--tag ${VERSION} --title ${VERSION}"
+
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS="${ARGS} --prerelease"
+          fi
+
+          # Create tag
+          git tag "${VERSION}"
+          git push origin "${VERSION}"
+
+          # Create release via Gitea API
+          REGISTRY="${{ github.server_url }}"
+          API_URL="${REGISTRY}/api/v1/repos/${GITHUB_REPOSITORY}/releases"
+
+          curl -s -X POST "${API_URL}" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: token ${{ secrets.REGISTRY_TOKEN }}" \
+            -d "$(jq -n \
+              --arg tag "$VERSION" \
+              --arg name "$VERSION" \
+              --arg body "$NOTES" \
+              --argjson prerelease "$([ "$PRERELEASE" = "true" ] && echo true || echo false)" \
+              '{
+                tag_name: $tag,
+                name: $name,
+                body: $body,
+                prerelease: $prerelease
+              }')" > /tmp/release_response.json
+
+          RELEASE_ID=$(jq -r '.id' /tmp/release_response.json)
+
+          if [ "$RELEASE_ID" = "null" ] || [ -z "$RELEASE_ID" ]; then
+            echo "::error::Failed to create release"
+            cat /tmp/release_response.json
+            exit 1
+          fi
+
+          # Upload assets
+          for file in dist/*; do
+            FILENAME="$(basename "$file")"
+            echo "Uploading ${FILENAME}..."
+            curl -s -X POST "${API_URL}/${RELEASE_ID}/assets?name=${FILENAME}" \
+              -H "Authorization: token ${{ secrets.REGISTRY_TOKEN }}" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@${file}"
+          done
+
+          echo "Release ${VERSION} created successfully!"

@@ -1,9 +1,13 @@
 # Build stage
-FROM golang:1.24-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
 
 # Build arguments for version info
 ARG COMMIT=dev
 ARG BUILD_TIME=unknown
+
+# Target platform args (set by docker buildx)
+ARG TARGETOS
+ARG TARGETARCH
 
 RUN apk add --no-cache ca-certificates
 
@@ -16,8 +20,8 @@ RUN go mod download
 # Copy source code
 COPY . .
 
-# Build static binary with version info
-RUN CGO_ENABLED=0 GOOS=linux go build \
+# Cross-compile using Go's native cross-compilation (no QEMU needed)
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}" \
     -o s3proxy ./cmd/s3proxy
 
