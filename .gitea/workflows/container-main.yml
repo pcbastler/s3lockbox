@@ -7,13 +7,10 @@ on:
 
 jobs:
   build-and-push:
-    runs-on: linux-amd64
+    runs-on: ci-runner
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
 
       - name: Extract metadata
         id: meta
@@ -33,15 +30,20 @@ jobs:
           echo "${{ secrets.REGISTRY_TOKEN }}" | docker login "${{ steps.meta.outputs.registry }}" -u "${{ secrets.REGISTRY_USER }}" --password-stdin
 
       - name: Build and push
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          build-args: |
-            COMMIT=${{ steps.meta.outputs.commit }}
-            BUILD_TIME=${{ github.event.head_commit.timestamp }}
-          tags: |
-            ${{ steps.meta.outputs.image }}:latest
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.branch }}
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.commit }}
+        run: |
+          IMAGE="${{ steps.meta.outputs.image }}"
+          COMMIT="${{ steps.meta.outputs.commit }}"
+          BRANCH="${{ steps.meta.outputs.branch }}"
+          BUILD_TIME="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+          docker build \
+            --build-arg COMMIT="${COMMIT}" \
+            --build-arg BUILD_TIME="${BUILD_TIME}" \
+            -t "${IMAGE}:latest" \
+            -t "${IMAGE}:${BRANCH}" \
+            -t "${IMAGE}:${COMMIT}" \
+            .
+
+          docker push "${IMAGE}:latest"
+          docker push "${IMAGE}:${BRANCH}"
+          docker push "${IMAGE}:${COMMIT}"
