@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **CI build**: Fix CI build issues by switching to shell commands and ensuring Docker CLI availability.
+- **Changelog CI**: Install `jq` dependency in the changelog workflow to prevent execution errors.
 - **Tink encryption**: Fix critical issues in Tink encryption, including header validation, key extraction, and segment layout, ensuring reliable encryption and decryption processes.
 - **Multipart upload state**: Correct multipart upload state handling to prevent data corruption during uploads.
 - **S3 streaming uploads**: Correct Content-Length handling for streaming uploads to S3.
