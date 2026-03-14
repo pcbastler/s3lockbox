@@ -52,6 +52,9 @@ jobs:
           echo "Commits to process:"
           cat /tmp/commits.txt
 
+      - name: Install dependencies
+        run: apt-get update && apt-get install -y -qq jq
+
       - name: Generate changelog with AI
         if: steps.analyze.outputs.skip != 'true'
         id: generate
