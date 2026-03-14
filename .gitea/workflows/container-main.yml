@@ -30,8 +30,6 @@ jobs:
           echo "${{ secrets.REGISTRY_TOKEN }}" | docker login "${{ steps.meta.outputs.registry }}" -u "${{ secrets.REGISTRY_USER }}" --password-stdin
 
       - name: Build and push
-        env:
-          DOCKER_BUILDKIT: "1"
         run: |
           IMAGE="${{ steps.meta.outputs.image }}"
           COMMIT="${{ steps.meta.outputs.commit }}"
