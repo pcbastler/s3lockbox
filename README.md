@@ -417,6 +417,10 @@ Available test suites:
 
 Tests run in isolated Docker containers with no external network access.
 
+## Development
+
+This project was developed with AI assistance.
+
 ## License
 
 This software is proprietary. See [LICENSE](LICENSE) for details.
