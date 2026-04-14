@@ -1,10 +1,9 @@
-.PHONY: build build-cli build-decrypt test clean run deps lint container test-s3-compat test-s3-all generate-keyset \
+.PHONY: build build-decrypt test clean run deps lint container test-s3-compat test-s3-all generate-keyset \
 	test-integration test-integration-minio test-integration-parallel test-integration-setup \
 	test-integration-suite test-integration-config test-integration-build test-integration-clean
 
 # Binary names
-BINARY=s3proxy
-CLI_BINARY=s3lockbox
+BINARY=s3lockbox
 DECRYPT_BINARY=s3lockbox-decrypt
 
 # Container settings
@@ -28,27 +27,19 @@ COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME=$(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 LDFLAGS=-ldflags "-X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)"
 
-# Build the legacy proxy binary
+# Build the CLI tool
 build:
 	@mkdir -p $(BUILD_DIR)
-	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY) ./cmd/s3proxy
-
-# Build the CLI tool (recommended)
-build-cli:
-	@mkdir -p $(BUILD_DIR)
-	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY) ./cmd/s3lockbox
-
-# Build both binaries
-build-both: build build-cli
+	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY) ./cmd/s3lockbox
 
 # Build for multiple platforms
 build-all:
 	@mkdir -p $(BUILD_DIR)
-	GOOS=linux GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-linux-amd64 ./cmd/s3lockbox
-	GOOS=linux GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-linux-arm64 ./cmd/s3lockbox
-	GOOS=darwin GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-darwin-amd64 ./cmd/s3lockbox
-	GOOS=darwin GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-darwin-arm64 ./cmd/s3lockbox
-	GOOS=windows GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(CLI_BINARY)-windows-amd64.exe ./cmd/s3lockbox
+	GOOS=linux GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-linux-amd64 ./cmd/s3lockbox
+	GOOS=linux GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-linux-arm64 ./cmd/s3lockbox
+	GOOS=darwin GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-darwin-amd64 ./cmd/s3lockbox
+	GOOS=darwin GOARCH=arm64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-darwin-arm64 ./cmd/s3lockbox
+	GOOS=windows GOARCH=amd64 $(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY)-windows-amd64.exe ./cmd/s3lockbox
 
 # Build the decrypt-only CLI tool
 build-decrypt:
@@ -101,12 +92,12 @@ lint:
 
 # Run the proxy with example config
 run: build
-	./$(BUILD_DIR)/$(BINARY) -config config.yaml
+	./$(BUILD_DIR)/$(BINARY) serve --config config.yaml
 
 # Generate Tink keyset and presign key
-generate-keyset: build-cli
+generate-keyset: build
 	@mkdir -p keys
-	@./$(BUILD_DIR)/$(CLI_BINARY) keyset generate --output keys/keyset.json
+	@./$(BUILD_DIR)/$(BINARY) keyset generate --output keys/keyset.json
 	@chmod 600 keys/keyset.json
 	@head -c 32 /dev/urandom > keys/presign.key
 	@chmod 600 keys/presign.key
@@ -248,9 +239,9 @@ INTEGRATION_DIR=tests/integration
 
 # Generate test keys for integration tests
 # Note: Using 644 permissions so Docker containers can read the keys
-test-integration-setup: build-cli
+test-integration-setup: build
 	@mkdir -p $(INTEGRATION_DIR)/keys
-	@./$(BUILD_DIR)/$(CLI_BINARY) keyset generate --output $(INTEGRATION_DIR)/keys/keyset.json --force
+	@./$(BUILD_DIR)/$(BINARY) keyset generate --output $(INTEGRATION_DIR)/keys/keyset.json --force
 	@chmod 644 $(INTEGRATION_DIR)/keys/keyset.json
 	@head -c 32 /dev/urandom > $(INTEGRATION_DIR)/keys/presign.key
 	@chmod 644 $(INTEGRATION_DIR)/keys/presign.key
@@ -340,11 +331,9 @@ test-integration-clean:
 # Help
 help:
 	@echo "Available targets:"
-	@echo "  build          - Build the s3proxy binary"
-	@echo "  build-cli      - Build the CLI tool (recommended)"
+	@echo "  build          - Build the s3lockbox binary"
 	@echo "  build-decrypt  - Build the decrypt-only CLI tool"
-	@echo "  build-both     - Build both binaries"
-	@echo "  build-all      - Build CLI for all platforms"
+	@echo "  build-all      - Build for all platforms"
 	@echo "  build-all-decrypt - Build decrypt-only CLI for all platforms"
 	@echo "  test           - Run tests"
 	@echo "  test-coverage  - Run tests with coverage report"

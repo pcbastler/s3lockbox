@@ -17,7 +17,7 @@ COPY . .
 
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}" \
-    -o s3proxy ./cmd/s3proxy
+    -o s3lockbox ./cmd/s3lockbox
 
 # Create minimal passwd file for nobody user
 RUN echo "nobody:x:65534:65534:nobody:/nonexistent:/sbin/nologin" > /etc/passwd.minimal
@@ -32,7 +32,7 @@ COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=builder /etc/passwd.minimal /etc/passwd
 
 # Copy binary
-COPY --from=builder /build/s3proxy /s3proxy
+COPY --from=builder /build/s3lockbox /s3lockbox
 
 # Use non-root user
 USER nobody
@@ -42,5 +42,5 @@ VOLUME ["/config"]
 
 EXPOSE 9000
 
-ENTRYPOINT ["/s3proxy"]
-CMD ["-config", "/config/config.yaml"]
+ENTRYPOINT ["/s3lockbox"]
+CMD ["serve", "--config", "/config/config.yaml"]

@@ -1,7 +1,6 @@
 # Binaries
 bin/
 /s3lockbox
-/s3proxy
 *.exe
 *.exe~
 *.dll
