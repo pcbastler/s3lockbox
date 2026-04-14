@@ -1,7 +1,13 @@
 # S3 Lockbox
 
-> **WARNING: DO NOT USE IN PRODUCTION**
-> This software currently contains critical bugs that can produce **corrupted/defective encrypted data**. Do not use it for any real data until these issues are resolved. Data encrypted with the current version may be unrecoverable.
+> ⚠️ **Note:** This project is under active development. APIs may change without notice.
+
+> **Disclaimer:** This software is provided "as is", without warranty of any kind, express or
+> implied, including but not limited to the warranties of merchantability, fitness for a particular
+> purpose, correctness, or completeness. Use at your own risk. The author assumes no liability for
+> any damages, including data loss, arising from the use of this software.
+
+> This software may contain bugs that could produce **corrupted or defective encrypted data**. Data may become unrecoverable or impossible to decrypt. Use at your own risk.
 
 S3 Lockbox is an on-premises encrypting proxy for S3-compatible storage services.
 
