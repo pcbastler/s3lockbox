@@ -7,7 +7,7 @@ import (
 
 // Version information set via ldflags at build time
 var (
-	version   = "2.0.0-dev"
+	version   = "dev"
 	commit    = "dev"
 	buildTime = "unknown"
 )

@@ -42,10 +42,12 @@ jobs:
           IMAGE="${{ steps.meta.outputs.image }}"
           COMMIT="${{ steps.meta.outputs.commit }}"
           TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="$(git describe --tags --always 2>/dev/null || echo "${COMMIT}")"
           BUILD_TIME="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="${VERSION}" \
             --build-arg COMMIT="${COMMIT}" \
             --build-arg BUILD_TIME="${BUILD_TIME}" \
             -t "${IMAGE}:${TAG}" \

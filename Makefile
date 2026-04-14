@@ -23,9 +23,10 @@ GOFMT=$(GOCMD) fmt
 GOVET=$(GOCMD) vet
 
 # Version info
+VERSION=$(shell git describe --tags --always 2>/dev/null || echo "dev")
 COMMIT=$(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 BUILD_TIME=$(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
-LDFLAGS=-ldflags "-X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)"
+LDFLAGS=-ldflags "-X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)"
 
 # Build the CLI tool
 build:
@@ -110,6 +111,7 @@ dev:
 # Build Docker container
 container:
 	docker build \
+		--build-arg VERSION=$(VERSION) \
 		--build-arg COMMIT=$(COMMIT) \
 		--build-arg BUILD_TIME=$(BUILD_TIME) \
 		-t $(IMAGE_NAME):$(IMAGE_TAG) .

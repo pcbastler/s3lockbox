@@ -40,7 +40,7 @@ jobs:
 
       - name: Cross-compile binaries
         run: |
-          LDFLAGS="-s -w -X main.commit=${{ steps.info.outputs.commit }} -X main.buildTime=${{ steps.info.outputs.build_time }}"
+          LDFLAGS="-s -w -X main.version=${{ github.event.inputs.version }} -X main.commit=${{ steps.info.outputs.commit }} -X main.buildTime=${{ steps.info.outputs.build_time }}"
           mkdir -p dist
 
           # s3lockbox CLI
